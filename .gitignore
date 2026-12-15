@@ -5,6 +5,10 @@ build/
 .cxx/
 .externalNativeBuild/
 
+# Test screenshots and visual previews
+/docs/*.png
+**/roborazzi/
+
 # Local SDK and application configuration
 local.properties
 .env
