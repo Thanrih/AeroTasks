@@ -1,0 +1,4 @@
+# Copie este arquivo para local.properties e ajuste os valores na sua maquina.
+sdk.dir=C:/Users/SEU_USUARIO/AppData/Local/Android/Sdk
+supabase.url=https://SEU_PROJETO.supabase.co
+supabase.publishableKey=SUA_CHAVE_PUBLICAVEL

@@ -1,0 +1,27 @@
+# Gradle, Kotlin and generated build files
+.gradle/
+.kotlin/
+build/
+.cxx/
+.externalNativeBuild/
+
+# Local SDK and application configuration
+local.properties
+.env
+.env.*
+!.env.example
+
+# Signing credentials
+*.jks
+*.keystore
+keystore.properties
+
+# IDE settings
+.idea/
+*.iml
+.vscode/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini

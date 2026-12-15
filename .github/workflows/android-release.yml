@@ -1,0 +1,135 @@
+name: APK release
+
+# Um merge (normal, squash ou rebase) atualiza main e dispara um único build.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: Definir caminho temporário da assinatura
+        shell: bash
+        run: echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/aerotasks-release.keystore" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preparar assinatura e validar configuração
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD SUPABASE_URL SUPABASE_PUBLISHABLE_KEY; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Secret ausente: $name. Cadastre em Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Instalar SDK Android
+        run: sdkmanager 'platforms;android-36.1' 'build-tools;36.1.0'
+
+      - name: Preparar Gradle e restaurar cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: false
+          cache-read-only: false
+
+      - name: Definir versão
+        id: version
+        shell: bash
+        run: |
+          code=$((GITHUB_RUN_NUMBER + 1))
+          version="0.2.0-build.${GITHUB_RUN_NUMBER}"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Testar
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests app.casinha.CharacterEditorTest \
+            --tests app.casinha.HouseFixturesTest \
+            --tests app.casinha.HouseSocialTest \
+            --tests app.casinha.HouseResidentsTest \
+            --tests app.casinha.AuthFlowTest \
+            --tests app.casinha.ProfileTest \
+            --tests app.casinha.ShoppingSortTest \
+            --tests app.casinha.TaskScheduleTest \
+            --build-cache --daemon --max-workers=2
+
+      - name: Compilar APK release
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PappVersionCode="$VERSION_CODE" -PappVersionName="$VERSION_NAME" \
+            --build-cache --daemon --max-workers=2
+
+      - name: Conferir assinatura e preparar arquivos
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/AeroTasks-${VERSION_NAME}.apk"
+          cd dist
+          sha256sum *.apk > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AeroTasks-${{ steps.version.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publicar APK com notas de atualização
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          # Reexecutar uma execução atualiza os anexos da mesma release.
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "AeroTasks $VERSION_NAME" \
+              --generate-notes --latest=false
+          fi
+
+      - name: Remover chave temporária
+        if: always()
+        run: rm -f -- "$ANDROID_KEYSTORE_PATH"
