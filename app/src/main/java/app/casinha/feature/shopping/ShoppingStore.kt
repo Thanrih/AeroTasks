@@ -134,7 +134,8 @@ class ShoppingStore(private val scope: CoroutineScope) {
         loadItems(h.id)
         loadPrices(h.id)
         phase = ShopPhase.Ready
-        subscribe(h.id)
+        // Sem tempo real a lista ainda funciona; só registra a falha.
+        runCatching { subscribe(h.id) }.onFailure { android.util.Log.w("CasinhaShop", "realtime", it) }
     }
 
     private suspend fun loadMembers(houseId: String) {
@@ -174,7 +175,9 @@ class ShoppingStore(private val scope: CoroutineScope) {
     private suspend fun subscribe(houseId: String) {
         channel?.let { runCatching { Supa.client.realtime.removeChannel(it) } }
         listen?.cancel()
-        val ch = Supa.client.channel("shopping-$houseId")
+        // Nome novo a cada assinatura: channel(nome) devolve o canal antigo se ele ainda
+        // estiver registrado (já conectado), e aí postgresChangeFlow falha.
+        val ch = Supa.client.channel("shopping-$houseId-${System.nanoTime()}")
         val changes = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "shopping_items"
             filter("house_id", FilterOperator.EQ, houseId)

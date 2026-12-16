@@ -140,7 +140,7 @@ class TasksState(private val scope: CoroutineScope) {
         scope.launch {
             guard {
                 reload()
-                subscribe(h.id)
+                listenSafely(h.id)
             }
             loading = false
         }
@@ -150,7 +150,7 @@ class TasksState(private val scope: CoroutineScope) {
         val id = houseId ?: return
         loading = true
         error = null
-        scope.launch { guard { reload(); subscribe(id) }; loading = false }
+        scope.launch { guard { reload(); listenSafely(id) }; loading = false }
     }
 
     fun stop() {
@@ -192,10 +192,17 @@ class TasksState(private val scope: CoroutineScope) {
         }.countOrNull()?.toInt() ?: 0
     }
 
+    /** Sem tempo real a lista ainda funciona; só registra a falha. */
+    private suspend fun listenSafely(id: String) {
+        runCatching { subscribe(id) }.onFailure { Log.w("CasinhaTasks", "realtime", it) }
+    }
+
     private suspend fun subscribe(id: String) {
         channel?.let { runCatching { Supa.client.realtime.removeChannel(it) } }
         listen?.cancel()
-        val ch = Supa.client.channel("tasks-$id")
+        // Nome novo a cada assinatura: channel(nome) devolve o canal antigo se ele ainda
+        // estiver registrado (já conectado), e aí postgresChangeFlow falha.
+        val ch = Supa.client.channel("tasks-$id-${System.nanoTime()}")
         val changes = ch.postgresChangeFlow<PostgresAction>(schema = "public") {
             table = "tasks"
             filter("house_id", FilterOperator.EQ, id)
