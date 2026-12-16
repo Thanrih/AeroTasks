@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
@@ -92,7 +93,10 @@ fun HousePill(name: String, emoji: String, onClick: () -> Unit, modifier: Modifi
     }
 }
 
-/** Campo fixo acima da navbar: digitar + Enter (ou +) cria o item. */
+/**
+ * Campo fixo acima da navbar: digitar + Enter (ou +) cria o item.
+ * Com [onVoice], aparece o microfone: segure, fale e solte para incluir.
+ */
 @Composable
 fun QuickAdd(
     value: String,
@@ -100,9 +104,28 @@ fun QuickAdd(
     placeholder: String,
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
+    onVoice: ((String) -> Unit)? = null,
 ) {
+    // null = sem ouvir; "" = ouvindo, nada reconhecido ainda
+    var heard by remember { mutableStateOf<String?>(null) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(hint) { if (hint != null) { kotlinx.coroutines.delay(2800); hint = null } }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    AnimatedVisibility(visible = hint != null, enter = fadeIn(), exit = fadeOut()) {
+        var last by remember { mutableStateOf("") }
+        hint?.let { last = it }
+        Txt(
+            last,
+            CasinhaType.Caption,
+            CasinhaColors.TextStrong,
+            modifier = Modifier
+                .clay(ClayStyle.Soft, Pill, CasinhaColors.SurfaceCard)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+        )
+    }
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clay(ClayStyle.Card, Pill, CasinhaColors.SurfaceCard)
             .padding(start = 20.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -110,8 +133,9 @@ fun QuickAdd(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         BasicTextField(
-            value = value,
-            onValueChange = { onValueChange(it.take(120)) },
+            value = heard ?: value,
+            onValueChange = { if (heard == null) onValueChange(it.take(120)) },
+            readOnly = heard != null,
             modifier = Modifier.weight(1f),
             singleLine = true,
             textStyle = CasinhaType.BodyRegular.copy(color = CasinhaColors.TextStrong),
@@ -123,11 +147,24 @@ fun QuickAdd(
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             decorationBox = { inner ->
                 Box {
-                    if (value.isEmpty()) Txt(placeholder, CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+                    when {
+                        heard == "" -> Txt("Ouvindo… pause para o próximo", CasinhaType.BodyRegular, CasinhaColors.PrimaryDeep)
+                        heard == null && value.isEmpty() -> Txt(placeholder, CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+                    }
                     inner()
                 }
             },
         )
+        if (onVoice != null) {
+            VoiceHoldButton(
+                onPartial = { heard = it },
+                onHeard = {
+                    onVoice(it)
+                    hint = "Incluído: ${it.replaceFirstChar { c -> c.uppercase() }}"
+                },
+                onHint = { hint = it },
+            )
+        }
         val source = remember { MutableInteractionSource() }
         val press = rememberPress(source)
         Box(
@@ -139,6 +176,7 @@ fun QuickAdd(
         ) {
             Glyph(CasinhaIcons.Plus, CasinhaColors.OnPrimary, 22.dp, description = "Adicionar")
         }
+    }
     }
 }
 

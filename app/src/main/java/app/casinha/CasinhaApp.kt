@@ -60,6 +60,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import app.casinha.ui.components.Txt
+import app.casinha.ui.components.SpokenItems
 import app.casinha.ui.theme.CasinhaType
 import app.casinha.feature.house.HouseSwitcherSheet
 import kotlinx.coroutines.launch
@@ -247,6 +248,12 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
                         onSubmit = {
                             if (tab == AppTab.Tarefas) tasks.add(draft) else shopping.add(draft)
                             draft = ""
+                        },
+                        onVoice = { spoken ->
+                            // compras: "leite, pão e ovos" vira três itens; tarefas só separam por vírgula
+                            SpokenItems.split(spoken, splitOnAnd = tab == AppTab.Compras).forEach {
+                                if (tab == AppTab.Tarefas) tasks.add(it) else shopping.add(it)
+                            }
                         },
                     )
                 }
