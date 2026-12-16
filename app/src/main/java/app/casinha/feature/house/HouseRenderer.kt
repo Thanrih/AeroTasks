@@ -64,6 +64,8 @@ class HouseRenderer(
     @Volatile private var waveUntil = 2.4f
     @Volatile private var shakeFrom = -10f
     fun wave() { waveUntil = t + 2.0f }
+    /** Não acena ao começar (a abertura escolhe a hora do aceno). */
+    fun holdWave() { waveUntil = -1f }
     fun shake() { shakeFrom = t }
     fun cheer() = sim.tapCharacter()
     // estado suavizado (thread de GL)
@@ -71,6 +73,8 @@ class HouseRenderer(
     /** Giro da câmera vindo do arrasto (graus). */
     @Volatile var yawOffset = 0f
     @Volatile var reducedMotion = false
+    /** Abertura do app: fundo branco puro e sem o pedestal (a sombra vem da tela). */
+    @Volatile var whiteBackdrop = false
     private val bubbles = ConversationBubbles()
     private val mannequin = if (greeter) sim else if (portrait) HouseSim(seed = 0) else null
     private var zoom = 1f
@@ -366,7 +370,8 @@ class HouseRenderer(
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo[0])
         GLES30.glViewport(0, 0, lw, lh)
-        if (portrait) GLES30.glClearColor(44f / 48f, 46f / 48f, 1f, 1f)
+        if (whiteBackdrop) GLES30.glClearColor(1f, 1f, 1f, 1f)
+        else if (portrait) GLES30.glClearColor(44f / 48f, 46f / 48f, 1f, 1f)
         else GLES30.glClearColor(0.8f, 0.93f, 1f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
@@ -790,8 +795,10 @@ class HouseRenderer(
             actor.color = sim.color
             actor.headAccessory = sim.headAccessory
         }
-        draw(cyl, trs(null, actor.x, -0.13f, actor.z, sx = 0.60f, sy = 0.10f, sz = 0.60f), mWhite)
-        draw(cyl, trs(null, actor.x, -0.145f, actor.z, sx = 0.63f, sy = 0.04f, sz = 0.63f), mGlassMint)
+        if (!whiteBackdrop) {
+            draw(cyl, trs(null, actor.x, -0.13f, actor.z, sx = 0.60f, sy = 0.10f, sz = 0.60f), mWhite)
+            draw(cyl, trs(null, actor.x, -0.145f, actor.z, sx = 0.63f, sy = 0.04f, sz = 0.63f), mGlassMint)
+        }
         updateJellyColors(actor.color)
         character(actor)
     }

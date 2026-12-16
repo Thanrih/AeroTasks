@@ -39,6 +39,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.casinha.data.auth.AuthError
 import app.casinha.data.auth.AuthRepository
+import app.casinha.data.update.UpdateChecker
+import androidx.compose.ui.platform.LocalContext
 import app.casinha.data.house.HouseError
 import app.casinha.data.house.HouseRepository
 import app.casinha.feature.onboarding.InviteCard
@@ -64,7 +66,10 @@ import kotlinx.coroutines.launch
 
 /** Perfil: o seu personagem, como você é chamado(a), e sair da conta. */
 @Composable
-fun ProfileScreen(auth: AuthRepository, houses: HouseRepository, house: HouseSim, contentPadding: PaddingValues, onEditCharacter: () -> Unit) {
+fun ProfileScreen(
+    auth: AuthRepository, houses: HouseRepository, house: HouseSim, contentPadding: PaddingValues,
+    onEditCharacter: () -> Unit, updates: UpdateChecker? = null,
+) {
     val session = auth.session
     var editingName by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(session?.name.orEmpty()) }
@@ -123,36 +128,36 @@ fun ProfileScreen(auth: AuthRepository, houses: HouseRepository, house: HouseSim
             }
         }
 
-        // a casa: nome, moradores e convite
-        Column(
-            Modifier.fillMaxWidth().padding(top = 16.dp).enterOnce(3, true)
-                .clay(ClayStyle.Card, RoundedCornerShape(28.dp), CasinhaColors.SurfaceCard)
-                .padding(8.dp),
-        ) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Txt(houses.house?.name.orEmpty(), CasinhaType.Body, CasinhaColors.TextStrong)
-                    val n = houses.members.size
-                    Txt(if (n == 1) "Só você por enquanto" else "$n moradores", CasinhaType.Caption, CasinhaColors.TextMuted)
-                }
-                if (houses.members.isNotEmpty()) MemberStack(houses.members.take(5))
+        // configurações da casa: moradores, papéis e convite
+        Txt("Configurações da casa", CasinhaType.Heading, CasinhaColors.TextStrong,
+            Modifier.fillMaxWidth().padding(top = 24.dp, start = 6.dp, bottom = 8.dp).semantics { heading() })
+        HouseMembersCard(houses, onInvite = {
+            inviteOpen = true; invite = null; inviteError = null
+            scope.launch {
+                try { invite = houses.invite() } catch (e: HouseError) { inviteError = e.message }
             }
-            if (houses.canInvite) {
-                Divider()
-                OptionRow(CasinhaIcons.UserPlus, "Convidar para a casa", "Gera um código para mandar") {
-                    inviteOpen = true; invite = null; inviteError = null
-                    scope.launch {
-                        try { invite = houses.invite() } catch (e: HouseError) { inviteError = e.message }
-                    }
-                }
-            }
-        }
+        }, Modifier.enterOnce(3, true))
 
         Column(
             Modifier.fillMaxWidth().padding(top = 16.dp).enterOnce(4, true)
                 .clay(ClayStyle.Card, RoundedCornerShape(28.dp), CasinhaColors.SurfaceCard)
                 .padding(8.dp),
         ) {
+            if (updates != null) {
+                val context = LocalContext.current
+                val sub = when {
+                    updates.checking -> "Procurando…"
+                    updates.available != null -> "Versão ${updates.available!!.version} disponível · toque para baixar"
+                    else -> updates.lastResult ?: "Toque para procurar atualização"
+                }
+                OptionRow(CasinhaIcons.Sparkles, "Versão ${updates.currentVersion}", sub) {
+                    val u = updates.available
+                    if (u != null) runCatching {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u.apkUrl ?: u.page)))
+                    } else scope.launch { updates.check(manual = true) }
+                }
+                Divider()
+            }
             OptionRow(CasinhaIcons.LogOut, "Sair da conta", null, danger = true) { askLogout = true }
         }
     }

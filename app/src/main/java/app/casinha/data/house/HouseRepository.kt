@@ -25,6 +25,16 @@ import java.util.UUID
 /** Erro de casa já em português, pronto para a tela. */
 class HouseError(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** Uma casa da pessoa, com o papel dela lá. */
+data class MyHouse(val row: HouseRow, val role: String)
+
+/** Papel no banco: owner (quem criou), admin ou member. */
+fun roleLabel(role: String): String = when (role) {
+    "owner" -> "Dono(a)"
+    "admin" -> "Admin"
+    else -> "Morador(a)"
+}
+
 /**
  * A casa de quem está logado: carregar, criar, entrar por código e gerar convite.
  *
@@ -47,10 +57,30 @@ class HouseRepository(context: Context) {
         private set
     var myRole by mutableStateOf("member")
         private set
+    /** Todas as casas em que a pessoa mora; [house] é a aberta agora. */
+    var myHouses by mutableStateOf<List<MyHouse>>(emptyList())
+        private set
+    /** Papel de cada morador da casa aberta (user_id → owner/admin/member). */
+    var roles by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
 
     val canInvite: Boolean get() = myRole == "owner" || myRole == "admin"
+    val isOwner: Boolean get() = myRole == "owner"
+    val isAdmin: Boolean get() = canInvite
 
-    /** Procura a casa da pessoa logada (a primeira, se tiver mais de uma). */
+    fun roleOf(userId: String): String = roles[userId] ?: "member"
+
+    /** Admin remove morador(a); o dono remove também admins. Ninguém remove o dono. */
+    fun canRemove(userId: String): Boolean {
+        if (userId == myId || !isAdmin) return false
+        return when (roleOf(userId)) {
+            "owner" -> false
+            "admin" -> isOwner
+            else -> true
+        }
+    }
+
+    /** Abre as casas da pessoa logada e volta para a última que ela usou. */
     suspend fun load(userId: String) {
         ready = false
         myId = userId
@@ -60,14 +90,14 @@ class HouseRepository(context: Context) {
                 myRole = "owner"
                 members = listOfNotNull(house?.let { Member(userId, prefs.getString("me:$userId", "Eu")!!, AvatarTone.Blue) })
             } else {
-                val mine = Supa.client.from("house_members")
-                    .select { filter { eq("user_id", userId) }; limit(1) }
-                    .decodeList<MemberRow>().firstOrNull()
-                if (mine == null) {
-                    house = null; members = emptyList()
+                loadMyHouses(userId)
+                val last = prefs.getString("current:$userId", null)
+                val pick = myHouses.firstOrNull { it.row.id == last } ?: myHouses.firstOrNull()
+                if (pick == null) {
+                    house = null; members = emptyList(); roles = emptyMap()
                 } else {
-                    myRole = mine.role
-                    open(mine.houseId)
+                    myRole = pick.role
+                    open(pick.row.id, pick.row)
                 }
             }
         } catch (e: Exception) {
@@ -80,6 +110,67 @@ class HouseRepository(context: Context) {
 
     fun clear() {
         house = null; members = emptyList(); myId = null; myRole = "member"; ready = false
+        myHouses = emptyList(); roles = emptyMap()
+    }
+
+    private suspend fun loadMyHouses(userId: String) {
+        val mine = Supa.client.from("house_members").select { filter { eq("user_id", userId) } }.decodeList<MemberRow>()
+        val rows: Map<String, HouseRow> = if (mine.isEmpty()) emptyMap() else Supa.client.from("houses")
+            .select { filter { isIn("id", mine.map { it.houseId }) } }.decodeList<HouseRow>().associateBy { it.id }
+        myHouses = mine.mapNotNull { m -> rows[m.houseId]?.let { MyHouse(it, m.role) } }
+            .sortedBy { it.row.name.lowercase() }
+    }
+
+    /** Troca a casa aberta (tarefas, compras e moradores seguem junto). */
+    suspend fun switchTo(houseId: String) = guard {
+        if (houseId == house?.id) return@guard
+        val target = myHouses.firstOrNull { it.row.id == houseId } ?: throw HouseError("Você não está mais nessa casa.")
+        myRole = target.role
+        open(target.row.id, target.row)
+    }
+
+    /** Recarrega a lista de casas (alguém pode ter tirado você de uma). */
+    suspend fun refreshHouses() {
+        val uid = myId ?: return
+        if (!remote) return
+        runCatching { loadMyHouses(uid) }
+        val still = myHouses.firstOrNull { it.row.id == house?.id }
+        if (still != null) myRole = still.role
+        else myHouses.firstOrNull()?.let { runCatching { switchTo(it.row.id) } } ?: run { house = null; members = emptyList() }
+    }
+
+    suspend fun removeMember(userId: String) = guard {
+        val h = house ?: return@guard
+        Supa.client.postgrest.rpc("remove_member", buildJsonObject { put("p_house", h.id); put("p_user", userId) })
+        members = loadMembers(h.id)
+    }
+
+    /** Só o dono: deixa alguém admin ou volta para morador(a). */
+    suspend fun setRole(userId: String, role: String) = guard {
+        val h = house ?: return@guard
+        Supa.client.postgrest.rpc("set_member_role", buildJsonObject {
+            put("p_house", h.id); put("p_user", userId); put("p_role", role)
+        })
+        members = loadMembers(h.id)
+    }
+
+    /** Só o dono: passa a casa para outra pessoa e vira admin. */
+    suspend fun transferOwnership(userId: String) = guard {
+        val h = house ?: return@guard
+        Supa.client.postgrest.rpc("transfer_ownership", buildJsonObject { put("p_house", h.id); put("p_new_owner", userId) })
+        myRole = "admin"
+        myHouses = myHouses.map { if (it.row.id == h.id) it.copy(role = "admin") else it }
+        members = loadMembers(h.id)
+    }
+
+    /** Sai da casa aberta. Se for o dono e estiver sozinho, a casa é apagada. Abre a próxima casa, se houver. */
+    suspend fun leave() = guard {
+        val h = house ?: return@guard
+        Supa.client.postgrest.rpc("leave_house", buildJsonObject { put("p_house", h.id) })
+        myHouses = myHouses.filter { it.row.id != h.id }
+        val next = myHouses.firstOrNull()
+        if (next != null) { myRole = next.role; open(next.row.id, next.row) }
+        else { house = null; members = emptyList(); roles = emptyMap() }
     }
 
     /** Guarda o nome no perfil do banco, que é o que os outros moradores veem. */
@@ -114,6 +205,7 @@ class HouseRepository(context: Context) {
             put("p_name", clean); put("p_emoji", "🏠")
         }).decodeAs<HouseRow>()
         myRole = "owner"
+        myHouses = (myHouses + MyHouse(row, "owner")).sortedBy { it.row.name.lowercase() }
         open(row.id, row)
         row
     }
@@ -125,8 +217,9 @@ class HouseRepository(context: Context) {
         val id = Supa.client.postgrest.rpc("join_house", buildJsonObject { put("p_code", code.trim()) })
             .data.trim().trim('"')
         if (id.isBlank() || id == "null") throw HouseError("Código inválido ou vencido. Peça um novo para quem está na casa.")
-        myRole = "member"
         open(id)
+        myId?.let { uid -> loadMyHouses(uid) }
+        myRole = myHouses.firstOrNull { it.row.id == id }?.role ?: "member"
         house!!
     }
 
@@ -143,17 +236,21 @@ class HouseRepository(context: Context) {
     }
 
     private suspend fun open(houseId: String, known: HouseRow? = null) {
-        house = known ?: Supa.client.from("houses").select { filter { eq("id", houseId) } }.decodeSingle<HouseRow>()
+        val row = known ?: Supa.client.from("houses").select { filter { eq("id", houseId) } }.decodeSingle<HouseRow>()
         members = loadMembers(houseId)
+        house = row
+        myId?.let { prefs.edit().putString("current:$it", houseId).apply() }
     }
 
     private suspend fun loadMembers(houseId: String): List<Member> {
         val rows = Supa.client.from("house_members").select { filter { eq("house_id", houseId) } }.decodeList<MemberRow>()
+        roles = rows.associate { it.userId to it.role }
         if (rows.isEmpty()) return emptyList()
         val profiles = Supa.client.from("profiles").select { filter { isIn("id", rows.map { it.userId }) } }
             .decodeList<ProfileRow>().associateBy { it.id }
-        // eu primeiro; depois por ordem de chegada
-        return rows.sortedBy { if (it.userId == myId) 0 else 1 }.mapIndexed { i, r ->
+        // eu primeiro; depois dono, admins e moradores
+        val rank = mapOf("owner" to 0, "admin" to 1, "member" to 2)
+        return rows.sortedWith(compareBy({ if (it.userId == myId) 0 else 1 }, { rank[it.role] ?: 3 })).mapIndexed { i, r ->
             Member(r.userId, profiles[r.userId]?.displayName ?: "Pessoa", AvatarTone.entries[i % AvatarTone.entries.size])
         }
     }
@@ -177,7 +274,12 @@ class HouseRepository(context: Context) {
                 "too_many_attempts" in m -> "Muitas tentativas de código. Espere 15 minutos e tente de novo."
                 "house_limit_reached" in m -> "Você já está em 10 casas, o máximo."
                 "too_many_active_invites" in m -> "Já existem 5 convites ativos. Espere um vencer (48 h)."
-                "forbidden" in m || "42501" in m -> "Só quem criou a casa pode gerar convites."
+                "transfer_ownership_first" in m -> "Você é o dono(a): passe a casa para outra pessoa antes de sair."
+                "member_not_found" in m -> "Essa pessoa não está mais na casa."
+                "invalid_role_change" in m -> "Esse papel não pode ser trocado."
+                "use_leave_house" in m -> "Para sair, use Sair da casa."
+                "not_member" in m -> "Você não está mais nessa casa."
+                "forbidden" in m || "42501" in m -> "Você não tem permissão para isso nesta casa."
                 "not_authenticated" in m || "jwt" in m -> "Sua sessão expirou. Saia e entre de novo."
                 "check constraint" in m -> "Esse nome não serve: use de 1 a 40 letras."
                 else -> "Algo deu errado no servidor. Tente de novo."

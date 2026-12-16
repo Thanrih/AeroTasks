@@ -85,6 +85,7 @@ jobs:
             --tests app.casinha.ProfileTest \
             --tests app.casinha.ShoppingSortTest \
             --tests app.casinha.TaskScheduleTest \
+            --tests app.casinha.UpdateAndIntroTest \
             --build-cache --daemon --max-workers=2
 
       - name: Compilar APK release

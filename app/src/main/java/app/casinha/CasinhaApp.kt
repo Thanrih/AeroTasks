@@ -52,6 +52,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import app.casinha.feature.tasks.TasksScreen
 import app.casinha.feature.tasks.TasksState
+import app.casinha.feature.intro.IntroSplash
+import app.casinha.data.update.UpdateChecker
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import app.casinha.ui.components.Txt
+import app.casinha.ui.theme.CasinhaType
+import app.casinha.feature.house.HouseSwitcherSheet
+import kotlinx.coroutines.launch
 import app.casinha.ui.components.ActionToast
 import app.casinha.ui.components.AppTab
 import app.casinha.ui.components.BottomChrome
@@ -84,7 +95,12 @@ fun CasinhaApp() {
         if (houses.house == null && auth.onboarded) auth.requireOnboarding()
     }
     val house = rememberHouseSim()
+    val updates = remember(context) { UpdateChecker(context) }
+    LaunchedEffect(updates) { updates.check() }
+    // abertura: uma vez por abertura do app (não repete ao girar a tela)
+    var introDone by rememberSaveable { mutableStateOf(false) }
     CompositionLocalProvider(LocalReducedMotion provides rememberSystemReducedMotion()) {
+    Box(Modifier.fillMaxSize()) {
         val stage = when {
             !auth.ready -> Stage.Loading
             auth.session == null -> Stage.SignedOut
@@ -104,17 +120,51 @@ fun CasinhaApp() {
                 Stage.Loading -> Box(Modifier.fillMaxSize().background(CasinhaColors.BgApp))
                 Stage.SignedOut -> AuthScreen(auth)
                 Stage.FirstAccess -> OnboardingScreen(auth, houses, house)
-                Stage.Home -> MainApp(house, auth, houses)
+                Stage.Home -> MainApp(house, auth, houses, updates)
             }
         }
+        if (!introDone) IntroSplash(onDone = { introDone = true })
+        // nova versão no GitHub: avisa uma vez por versão, depois da abertura
+        if (introDone && updates.available != null && !updates.dismissed) {
+            UpdateDialog(updates)
+        }
     }
+    }
+}
+
+@Composable
+private fun UpdateDialog(updates: UpdateChecker) {
+    val context = LocalContext.current
+    val u = updates.available ?: return
+    var open by remember(u.build) { mutableStateOf(true) }
+    if (!open) return
+    AlertDialog(
+        onDismissRequest = { open = false },
+        containerColor = CasinhaColors.SurfaceCard,
+        shape = RoundedCornerShape(28.dp),
+        title = { Txt("Nova versão disponível", CasinhaType.Title, CasinhaColors.TextStrong) },
+        text = {
+            val mb = if (u.apkBytes > 0) " (%.1f MB)".format(u.apkBytes / 1_048_576.0) else ""
+            Txt("A versão ${u.version} do Frutiger Tasks saiu no GitHub. Você está na ${updates.currentVersion}. Baixe o APK$mb e instale por cima.",
+                CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+        },
+        confirmButton = {
+            TextButton({
+                open = false
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.apkUrl ?: u.page))) }
+            }) { Txt("Baixar", CasinhaType.Body, CasinhaColors.PrimaryDeep) }
+        },
+        dismissButton = {
+            TextButton({ updates.dismiss(); open = false }) { Txt("Depois", CasinhaType.Body, CasinhaColors.TextMuted) }
+        },
+    )
 }
 
 private enum class Stage { Loading, SignedOut, FirstAccess, Home }
 
 /** O app depois do login e do primeiro acesso. */
 @Composable
-private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseRepository) {
+private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseRepository, updates: UpdateChecker) {
     val myName = auth.session?.name.orEmpty()
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(AppTab.Tarefas) }
@@ -135,6 +185,7 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
     LaunchedEffect(Unit) { houses.refreshMembers() }
     DisposableEffect(Unit) { onDispose { tasks.stop(); shopping.stop() } }
     var houseOpen by rememberSaveable { mutableStateOf(false) }
+    var switcherOpen by rememberSaveable { mutableStateOf(false) }
 
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val content = PaddingValues(start = 24.dp, end = 24.dp, top = maxOf(56.dp, top + 16.dp), bottom = 200.dp)
@@ -161,9 +212,9 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
             label = "tab",
         ) { current ->
             when (current) {
-                AppTab.Tarefas -> TasksScreen(tasks, content, onSwitchHouse = {}, house = house, onOpenHouse = { houseOpen = true }, housePaused = houseOpen)
+                AppTab.Tarefas -> TasksScreen(tasks, content, onSwitchHouse = { switcherOpen = true; scope.launch { houses.refreshHouses() } }, house = house, onOpenHouse = { houseOpen = true }, housePaused = houseOpen)
                 AppTab.Compras -> ShoppingScreen(shopping, content)
-                AppTab.Perfil -> ProfileScreen(auth, houses, house, content, onEditCharacter = { editorOpen = true })
+                AppTab.Perfil -> ProfileScreen(auth, houses, house, content, onEditCharacter = { editorOpen = true }, updates = updates)
             }
         }
 
@@ -210,6 +261,10 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
             exit = fadeOut(tween(160)) + scaleOut(tween(200, easing = Motion.EaseOut), targetScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 0.3f)),
         ) {
             HouseFullscreen(house, tasks.weekDone, tasks.weekTotal, onClose = { houseOpen = false })
+        }
+
+        if (switcherOpen) {
+            HouseSwitcherSheet(houses, myName, onDismiss = { switcherOpen = false })
         }
 
         // editor do personagem aberto pelo Perfil
