@@ -44,7 +44,8 @@ void main() {
     /**
      * uMat = (especular, brilho, aro/fresnel, emissivo). uMode: 0 plástico, 1 água,
      * 2 sombra suave (disco), 3 piso com rejunte, 4 sem luz,
-     * 5 gel com transmissão/refração, 6 rosto adiado para depois da captura do cenário.
+     * 5 gel com transmissão/refração, 6 rosto adiado para depois da captura do cenário,
+     * 7 água caindo (faixas que descem com o tempo, sem luz).
      */
     const val SCENE_FS = """#version 300 es
 precision highp float;
@@ -63,7 +64,88 @@ uniform sampler2D uScene;
 uniform mat4 uView;
 uniform vec4 uScreen; // low-res width/height, projection X/Y scale
 uniform float uThickness;
+uniform int uTexKind;
 out vec4 frag;
+// ---- texturas procedurais (sem imagens): cada material escolhe uma em uTexKind ----
+float hash12(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+    vec2 i = floor(p); vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i), b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = p * 2.03 + 17.0; a *= 0.5; }
+    return v;
+}
+// Linhas finas somem quando ficam menores que um pixel da tela pequena (sem cintilar).
+float lineFade(float coord) { return 1.0 - smoothstep(0.25, 0.7, fwidth(coord)); }
+vec2 planar(vec3 n, vec3 p) {
+    vec3 a = abs(n);
+    return a.y > max(a.x, a.z) ? p.xz : (a.x > a.z ? p.zy : p.xy);
+}
+vec3 texturize(vec3 base, vec3 n) {
+    if (uTexKind == 0) return base;
+    if (uTexKind == 1) {                       // madeira: tábuas com veios e emendas
+        vec2 p = planar(n, vWorld);
+        float row = p.y * 4.0;
+        float plank = floor(row);
+        float grain = sin((p.x + hash12(vec2(plank, 2.0)) * 9.0) * 2.6 + fbm(p * vec2(1.2, 9.0)) * 5.0);
+        base *= 0.9 + 0.07 * grain + 0.1 * (hash12(vec2(plank, 5.0)) - 0.5);
+        float seam = smoothstep(0.08, 0.0, fract(row)) * lineFade(row);
+        float cut = smoothstep(0.04, 0.0, fract(p.x * 0.5 + hash12(vec2(plank, 9.0)))) * lineFade(p.x * 0.5);
+        return base * (1.0 - 0.28 * max(seam, cut));
+    }
+    if (uTexKind == 2) {                       // areia: grão, ondinhas do vento e brilhos
+        vec2 p = vWorld.xz;
+        float n1 = fbm(p * 3.5);
+        float rip = sin(p.x * 1.9 + p.y * 1.1 + fbm(p * 0.6) * 5.0);
+        base *= 0.93 + 0.1 * n1 + 0.035 * rip * lineFade(p.x * 0.3);
+        if (hash12(floor(p * 9.0)) > 0.992) base += 0.12;
+        return base;
+    }
+    if (uTexKind == 3) {                       // pedra: manchas e veios escuros
+        vec2 p = vLocal.xz * 2.5 + vLocal.y * 1.7;
+        float m = fbm(p);
+        float crack = smoothstep(0.03, 0.0, abs(fbm(p * 1.7 + 3.0) - 0.5)) * lineFade(p.x * 1.7);
+        return base * (0.78 + 0.38 * m) * (1.0 - 0.3 * crack);
+    }
+    if (uTexKind == 4) {                       // tecido: trama miúda e leve mesclado
+        vec2 p = planar(n, vWorld) * 26.0;
+        float weave = (sin(p.x) * sin(p.y)) * lineFade(p.x);
+        return base * (0.95 + 0.05 * weave + 0.06 * (fbm(planar(n, vWorld) * 4.0) - 0.5));
+    }
+    if (uTexKind == 5) {                       // azulejo: peças de 25 cm com rejunte
+        vec2 p = planar(n, vWorld) * 4.0;
+        vec2 q = abs(fract(p) - 0.5);
+        float grout = smoothstep(0.43, 0.48, max(q.x, q.y)) * lineFade(p.x);
+        float tone = hash12(floor(p)) * 0.06;
+        return mix(base * (0.97 + tone), base * 0.72, grout);
+    }
+    if (uTexKind == 6) {                       // tronco de coqueiro: anéis e fibras
+        float ring = fract(vLocal.y * 5.0);
+        float rings = smoothstep(0.0, 0.18, ring) * smoothstep(1.0, 0.75, ring);
+        float fiber = sin(atan(vLocal.z, vLocal.x) * 14.0) * 0.5 + 0.5;
+        return base * (0.78 + 0.22 * rings) * (0.95 + 0.05 * fiber);
+    }
+    if (uTexKind == 7) {                       // folha: nervura central e listras
+        float rib = smoothstep(0.0, 0.18, abs(vLocal.x));
+        float veins = sin(vLocal.y * 22.0 + abs(vLocal.x) * 10.0) * lineFade(vLocal.y * 3.5);
+        return base * (0.8 + 0.2 * rib) * (0.95 + 0.05 * veins);
+    }
+    if (uTexKind == 8) {                       // mármore: veios cinza suaves
+        vec2 p = planar(n, vWorld);
+        float v = sin(p.x * 2.2 + p.y * 1.3 + fbm(p * 1.8) * 6.0);
+        return base * (0.95 + 0.05 * v) - vec3(0.06) * smoothstep(0.92, 1.0, v);
+    }
+    if (uTexKind == 9) {                       // reboco / gesso: granulado bem sutil
+        return base * (0.96 + 0.06 * fbm(planar(n, vWorld) * 5.0));
+    }
+    return base;
+}
+
 // Animated cellular highlights, like the looping caustic textures of early 3D pools.
 float waterCaustics(vec2 p, float time) {
     vec2 cell = floor(p);
@@ -89,7 +171,7 @@ void main() {
     vec3 v = normalize(uCam - vWorld);
     if (!gl_FrontFacing) n = -n;
     float g = uGrad.x == uGrad.y ? 1.0 : smoothstep(uGrad.x, uGrad.y, vLocal.y);
-    vec3 base = mix(uColor2, uColor.rgb, g);
+    vec3 base = texturize(mix(uColor2, uColor.rgb, g), n);
     float alpha = uColor.a;
 
     if (uMode == 5) {
@@ -158,6 +240,12 @@ void main() {
         base = mix(base, uColor2, line);
     } else if (uMode == 4 || uMode == 6) {
         frag = vec4(base, alpha);
+        return;
+    } else if (uMode == 7) {
+        float s = fract(vWorld.y * 1.7 + uTime * 1.9 + sin(vWorld.x * 11.0 + vWorld.z * 7.0) * 0.35);
+        float streak = smoothstep(0.0, 0.2, s) * smoothstep(1.0, 0.55, s);
+        vec3 c = mix(base, vec3(1.0), streak * 0.65);
+        frag = vec4(c, alpha * (0.7 + 0.3 * streak));
         return;
     }
 

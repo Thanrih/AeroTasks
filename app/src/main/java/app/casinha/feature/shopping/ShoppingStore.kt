@@ -64,6 +64,10 @@ class ShoppingStore(private val scope: CoroutineScope) {
     var live by mutableStateOf(false)
         private set
     var notice by mutableStateOf<String?>(null)
+    /** Admin pode apagar qualquer item; os outros, só os que incluíram. */
+    var isAdmin by mutableStateOf(false)
+
+    fun canDelete(item: ShoppingItemRow): Boolean = isAdmin || (item.addedBy != null && item.addedBy == myId)
     /** Aviso bom (compra registrada). */
     var done by mutableStateOf<String?>(null)
 
@@ -261,10 +265,15 @@ class ShoppingStore(private val scope: CoroutineScope) {
         items.removeAll { it.id == item.id }
         scope.launch {
             runCatching {
-                Supa.client.from("shopping_items").delete { filter { eq("id", item.id) } }
+                // com RLS, apagar sem permissão não dá erro: só não apaga nada
+                val gone = Supa.client.from("shopping_items").delete {
+                    select()
+                    filter { eq("id", item.id) }
+                }.decodeList<ShoppingItemRow>()
+                if (gone.isEmpty()) throw IllegalStateException("forbidden")
             }.onFailure {
                 items.clear(); items.addAll(backup)
-                notice = friendly(it)
+                notice = if (it.message == "forbidden") "Só quem incluiu ou um admin pode apagar esse item." else friendly(it)
             }
         }
     }

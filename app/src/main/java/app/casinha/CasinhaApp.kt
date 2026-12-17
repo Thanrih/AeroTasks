@@ -180,6 +180,7 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
         val me = houses.myId
         if (me != null && houses.members.isNotEmpty()) house.setMembers(houses.members, me)
     }
+    SideEffect { tasks.isAdmin = houses.isAdmin; shopping.isAdmin = houses.isAdmin }
     LaunchedEffect(houses.house) {
         houses.house?.let { tasks.start(it); shopping.start(it) }
     }
@@ -239,6 +240,17 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
                     if (t != null) {
                         ActionToast(CasinhaIcons.Hand, "Você pegou “${t.title}”", "Desfazer", onAction = tasks::undoClaim)
                     }
+                }
+                val removed = tasks.deleted
+                var lastRemoved by remember { mutableStateOf(removed) }
+                SideEffect { if (removed != null) lastRemoved = removed }
+                AnimatedVisibility(
+                    visible = removed != null && tab == AppTab.Tarefas,
+                    enter = expandVertically(Motion.item(), expandFrom = Alignment.Top) + fadeIn(tween(200)),
+                    exit = shrinkVertically(tween(220, easing = Motion.EaseOut)) + fadeOut(tween(160)),
+                ) {
+                    val t = removed ?: lastRemoved
+                    if (t != null) ActionToast(CasinhaIcons.Trash, "“${t.title}” excluída", "Desfazer", onAction = tasks::undoDelete)
                 }
                 if (tab != AppTab.Perfil) {
                     QuickAdd(

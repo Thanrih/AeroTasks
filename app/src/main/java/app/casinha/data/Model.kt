@@ -32,6 +32,8 @@ data class Task(
     val doneNote: String? = null,
     /** Pegou agora (mostra "Você pegou · agora" até sair da tela). */
     val claimedNow: Boolean = false,
+    /** Quem criou ou um admin pode excluir (regra do banco). */
+    val canDelete: Boolean = false,
 ) {
     val isFree: Boolean get() = assignedTo == null
 }

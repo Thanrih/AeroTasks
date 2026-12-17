@@ -55,6 +55,7 @@ import app.casinha.feature.auth.PrimaryButton
 import app.casinha.ui.clay.ClayStyle
 import app.casinha.ui.clay.clay
 import app.casinha.ui.components.Glyph
+import app.casinha.feature.tasks.DeleteButton
 import app.casinha.ui.components.Txt
 import app.casinha.ui.components.clayClick
 import app.casinha.ui.components.rememberPress
@@ -289,12 +290,8 @@ private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () ->
                 Txt(row.priceCents?.let(::formatBrl) ?: "+ valor", CasinhaType.Body,
                     if (row.priceCents != null) CasinhaColors.TextStrong else CasinhaColors.PrimaryDeep)
             }
-        } else {
-            Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Apagar ${row.name}") { store.remove(row) },
-                contentAlignment = Alignment.Center,
-            ) { Glyph(CasinhaIcons.Trash, CasinhaColors.TextMuted, 20.dp, description = "Apagar ${row.name}") }
         }
+        if (store.canDelete(row)) DeleteButton(row.name, onDelete = { store.remove(row) })
     }
 }
 

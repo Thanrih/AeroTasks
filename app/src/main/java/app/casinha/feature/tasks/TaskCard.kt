@@ -71,6 +71,7 @@ fun TaskCard(
     onToggle: () -> Unit,
     onClaim: () -> Unit,
     modifier: Modifier = Modifier,
+    onDelete: (() -> Unit)? = null,
 ) {
     val done = task.done
     val reduced = LocalReducedMotion.current
@@ -148,6 +149,7 @@ fun TaskCard(
                 is Member -> Avatar(who, dimmed = done)
             }
         }
+        if (onDelete != null) DeleteButton(task.title, onDelete)
     }
     }
 }
@@ -192,6 +194,22 @@ fun CheckBubble(done: Boolean, title: String, enabled: Boolean, onClick: () -> U
         ) {
             DrawnCheck(progress = { stroke }, color = CasinhaColors.OnPrimary, modifier = Modifier.size(17.dp))
         }
+    }
+}
+
+/** Lixeira discreta: só o traço, sem fundo; 44 dp de toque. */
+@Composable
+fun DeleteButton(title: String, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+    val source = remember { MutableInteractionSource() }
+    val press = rememberPress(source)
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .semantics { contentDescription = "Excluir $title" }
+            .clayClick(source, press, label = "Excluir", scaleDepth = 0.12f, onClick = onDelete),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(CasinhaIcons.Trash, CasinhaColors.TextMuted.copy(alpha = 0.75f), 18.dp)
     }
 }
 

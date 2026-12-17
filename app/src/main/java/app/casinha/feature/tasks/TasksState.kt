@@ -27,6 +27,7 @@ import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -93,6 +94,12 @@ class TasksState(private val scope: CoroutineScope) {
     val weekTotal: Int get() = weekDone + pending.size
     var toast by mutableStateOf<ClaimToast?>(null)
         private set
+    /** Tarefa excluída há pouco: some na hora e só é apagada no banco depois do "Desfazer". */
+    var deleted by mutableStateOf<ClaimToast?>(null)
+        private set
+    /** Admin da casa pode excluir qualquer tarefa; os outros, só as que criaram. */
+    var isAdmin by mutableStateOf(false)
+    private val pendingDeletes = mutableMapOf<String, Pair<TaskRow, Job>>()
 
     /** A entrada do cabeçalho já tocou nesta sessão do app (não repete ao voltar para a aba). */
     var entered = false
@@ -173,7 +180,7 @@ class TasksState(private val scope: CoroutineScope) {
             }
         }.decodeList<TaskRow>()
         rows.clear()
-        rows.addAll(list)
+        rows.addAll(list.filter { it.id !in pendingDeletes })
         error = null
         countWeek()
     }
@@ -233,6 +240,7 @@ class TasksState(private val scope: CoroutineScope) {
     }
 
     private fun upsert(row: TaskRow) {
+        if (row.id in pendingDeletes) return
         val i = rows.indexOfFirst { it.id == row.id }
         if (i >= 0) rows[i] = row else rows.add(row)
     }
@@ -257,6 +265,47 @@ class TasksState(private val scope: CoroutineScope) {
 
     private suspend fun rpc(name: String, id: String): TaskRow =
         Supa.client.postgrest.rpc(name, buildJsonObject { put("p_task", id) }).decodeAs<TaskRow>()
+
+    /** Excluir: tira da lista na hora; apaga no banco em 4 s, a menos que desfaça. */
+    fun delete(id: String) {
+        val r = row(id) ?: return
+        deleted?.let { flushDelete(it.taskId) }
+        rows.removeAll { it.id == id }
+        val job = scope.launch {
+            delay(DELETE_GRACE_MS)
+            flushDelete(id)
+        }
+        pendingDeletes[id] = r to job
+        deleted = ClaimToast(id, r.title)
+    }
+
+    fun undoDelete() {
+        val d = deleted ?: return
+        deleted = null
+        val (r, job) = pendingDeletes.remove(d.taskId) ?: return
+        job.cancel()
+        upsert(r)
+    }
+
+    private fun flushDelete(id: String) {
+        val (r, job) = pendingDeletes.remove(id) ?: return
+        job.cancel()
+        if (deleted?.taskId == id) deleted = null
+        scope.launch {
+            try {
+                // com RLS, apagar sem permissão não dá erro: só não apaga nada
+                val gone = Supa.client.from("tasks").delete {
+                    select()
+                    filter { eq("id", id) }
+                }.decodeList<TaskRow>()
+                if (gone.isEmpty()) throw IllegalStateException("forbidden")
+                runCatching { countWeek() }
+            } catch (e: Exception) {
+                upsert(r)
+                error = if (e.message == "forbidden") "Só quem criou ou um admin pode excluir essa tarefa." else friendly(e)
+            }
+        }
+    }
 
     /** "Pegar": só funciona se ainda estiver livre (a RPC confere no banco). */
     fun claim(id: String) {
@@ -350,6 +399,7 @@ class TasksState(private val scope: CoroutineScope) {
             completedBy = r.completedBy,
             doneNote = if (done) doneNote(r) else null,
             claimedNow = r.id in claimedNow && r.assignedTo == meId,
+            canDelete = isAdmin || (r.createdBy != null && r.createdBy == meId),
         )
     }
 
@@ -364,6 +414,8 @@ class TasksState(private val scope: CoroutineScope) {
     }
 
     companion object {
+        const val DELETE_GRACE_MS = 4_000L
+
         private val hhmm = DateTimeFormatter.ofPattern("HH:mm")
         private val ddmm = DateTimeFormatter.ofPattern("dd/MM")
         private val ptBr = Locale.forLanguageTag("pt-BR")

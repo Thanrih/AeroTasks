@@ -49,8 +49,9 @@ data class Furniture(
 )
 
 /**
- * Simulação estilo "life sim". O chão é uma grade de 8×6 células de 1 m; o personagem
- * passeia sozinho, às vezes vai sentar no sofá, e responde a toques. Tudo que ele faz
+ * Simulação estilo "life sim". O chão é uma grade de células de 1 m que cobre a ilha toda
+ * ([HouseMap]): casa, quarto, banheiro, praia e píer. O personagem passeia sozinho, às vezes
+ * vai sentar no sofá, deitar na cama ou tomar banho, e responde a toques. Tudo que ele faz
  * passa por molas (achatar ao pousar, cabeça atrasada, móveis que balançam).
  * Roda na thread de GL; entradas e passos são sincronizados.
  */
@@ -67,8 +68,9 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
         val roster = members.distinctBy { it.id }
         val primaryId = roster.firstOrNull { it.id == meId }?.id ?: roster.firstOrNull()?.id
         companions.keys.retainAll(roster.filter { it.id != primaryId }.map { it.id }.toSet())
-        val openCells = (0 until cols).flatMap { i ->
-            (0 until rows).filter { j -> !isBlocked(i, j) }.map { j -> i to j }
+        // quem chega aparece dentro da casa principal
+        val openCells = (0 until 8).flatMap { i ->
+            (0 until 6).filter { j -> !isBlocked(i, j) }.map { j -> i to j }
         }.filter { (i, j) -> i != floor(x).toInt() || j != floor(z).toInt() }
         residents = roster.sortedBy { if (it.id == primaryId) 0 else 1 }.mapIndexed { index, member ->
             if (member.id == primaryId) this else companions.getOrPut(member.id) {
@@ -89,8 +91,8 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
         }
         social.cancelIfMissing(residents)
     }
-    val cols = 8
-    val rows = 6
+    val cols = HouseMap.COLS
+    val rows = HouseMap.ROWS
 
     /** Sofá encostado no vidro, virado para a sala (olha para -x). */
     val sofa = Furniture(
@@ -105,21 +107,37 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
     var headAccessory by mutableStateOf(HeadAccessory.None)
 
     private val rnd = Random(seed)
+    /** Índices em metros do mundo; por dentro, deslocados por [HouseMap.MIN_X]/[HouseMap.MIN_Z]. */
     private val blocked = Array(cols) { BooleanArray(rows) }.also { g ->
-        for (i in 0..2) g[i][0] = true                       // bancada da cozinha
-        g[0][1] = true                                        // geladeira
-        for (i in 1..2) for (j in 2..3) g[i][j] = true        // mesa de jantar
-        for (i in 3..4) for (j in 0..1) g[i][j] = true        // escada
-        for (i in 0 until cols) for (j in 0 until rows) {     // piscina atrás do vidro curvo
-            if (hypot(i + 0.5f - 8f, j + 0.5f) < 3.3f) g[i][j] = true
+        // só areia, píer e plataforma são chão; o resto é mar
+        for (a in 0 until cols) for (c in 0 until rows) {
+            g[a][c] = !HouseMap.walkableGround(a + HouseMap.MIN_X + 0.5f, c + HouseMap.MIN_Z + 0.5f)
         }
-        for (j in 3..5) g[7][j] = true                        // sofá
-        g[5][4] = true                                        // mesinha de centro
-        g[6][5] = true                                        // luminária
-        g[0][5] = true                                        // planta grande
-        g[5][2] = true                                        // planta perto do vidro
+        fun b(i: Int, j: Int) {
+            val a = i - HouseMap.MIN_X; val c = j - HouseMap.MIN_Z
+            if (a in 0 until cols && c in 0 until rows) g[a][c] = true
+        }
+        // a casa e a ala são chão mesmo fora da areia
+        for (i in 0..12) for (j in 0..5) { g[i - HouseMap.MIN_X][j - HouseMap.MIN_Z] = false }
+        for (i in 0..2) b(i, 0)                              // bancada da cozinha
+        b(0, 1)                                               // geladeira
+        for (i in 1..2) for (j in 2..3) b(i, j)               // mesa de jantar
+        for (i in 3..4) for (j in 0..1) b(i, j)               // escada
+        for (i in 0..7) for (j in 0..5) {                     // piscina atrás do vidro curvo
+            if (hypot(i + 0.5f - 8f, j + 0.5f) < 3.3f) b(i, j)
+        }
+        for (j in 3..5) b(7, j)                               // sofá
+        b(5, 4)                                               // mesinha de centro
+        b(6, 5)                                               // luminária
+        b(0, 5)                                               // planta grande
+        b(5, 2)                                               // planta perto do vidro
+        for ((i, j) in HouseMap.wingBlocked) b(i, j)
+        for ((i, j) in HouseMap.outdoorBlocked) b(i, j)
     }
-    fun isBlocked(i: Int, j: Int) = i !in 0 until cols || j !in 0 until rows || blocked[i][j]
+    fun isBlocked(i: Int, j: Int): Boolean {
+        val a = i - HouseMap.MIN_X; val c = j - HouseMap.MIN_Z
+        return a !in 0 until cols || c !in 0 until rows || blocked[a][c]
+    }
 
     // ---- estado lido pelo renderizador ----
     var x = 3.5f; private set
@@ -435,31 +453,38 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
             if (useFixture(target, manual = false)) return
         }
         if (canUseSofa && houseOwner.residents.size < 2 && rnd.nextFloat() < 0.25f) { tapSofa(); return }
-        repeat(16) {
-            val i = rnd.nextInt(cols); val j = rnd.nextInt(rows)
+        // metade das vezes fica em casa, na outra vai passear pela ilha
+        val outside = rnd.nextFloat() < 0.5f
+        repeat(24) {
+            val i = if (outside) HouseMap.MIN_X + rnd.nextInt(cols) else rnd.nextInt(13)
+            val j = if (outside) HouseMap.MIN_Z + rnd.nextInt(rows) else rnd.nextInt(6)
             if (!isBlocked(i, j) && hypot(i + 0.5f - x, j + 0.5f - z) > 1.5f) {
-                goTo(floatArrayOf(i + 0.5f, j + 0.5f), null); return
+                if (goTo(floatArrayOf(i + 0.5f, j + 0.5f), null)) return
             }
         }
         modeT = 0f
     }
 
-    private fun goTo(dest: FloatArray, furniture: Furniture?) {
+    /** Falso quando o destino não tem caminho (do outro lado de uma parede, no mar...). */
+    private fun goTo(dest: FloatArray, furniture: Furniture?): Boolean {
         if (mode == Mode.Sit || mode == Mode.SitDown || mode == Mode.StandUp) {
             pendingTarget = dest; pendingGoal = furniture
-            if (mode == Mode.SitDown) { leaveAfterLanding = true; return }
+            if (mode == Mode.SitDown) { leaveAfterLanding = true; return true }
             if (mode != Mode.StandUp) { mode = Mode.StandUp; modeT = 0f; squash.kick(2f) }
-            return
+            return true
         }
+        val cells = findPath(cell(x, HouseMap.MIN_X, cols), cell(z, HouseMap.MIN_Z, rows),
+            cell(dest[0], HouseMap.MIN_X, cols), cell(dest[1], HouseMap.MIN_Z, rows), nearest = furniture != null)
+        if (cells.isEmpty()) return false
         activeInteraction = null; activity = null
         // A redirected walk releases the old reservation immediately.
         if (mode == Mode.Walk && furniture?.id != "sofa") { activeSeat = null; sofaSlot = null }
-        val cells = findPath(cell(x, cols), cell(z, rows), cell(dest[0], cols), cell(dest[1], rows))
         path = ArrayDeque(cells.drop(1).map { floatArrayOf(it.first + 0.5f, it.second + 0.5f) })
         val last = path.lastOrNull()
         if (last == null || last[0] != dest[0] || last[1] != dest[1]) path.addLast(dest)
         goal = furniture
         mode = Mode.Walk; modeT = 0f
+        return true
     }
 
     private fun arrive() {
@@ -476,7 +501,12 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
                 else -> {
                     activeSeat = target
                     leaveAfterLanding = false
-                    if (target.id.startsWith("chair-")) activity = HouseActivity.SitChair
+                    activity = when {
+                        target.id.startsWith("chair-") -> HouseActivity.SitChair
+                        target.id == "bath" -> HouseActivity.Bath
+                        target.id == "bed" -> HouseActivity.Rest
+                        else -> null
+                    }
                     mode = Mode.SitDown
                 }
             }
@@ -484,10 +514,17 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
         else { mode = Mode.Idle; modeT = 0f; idleFor = rnd.nextFloat() * 2.5f + 1.2f; squash.kick(-1.2f) }
     }
 
-    private fun cell(v: Float, n: Int) = floor(v).toInt().coerceIn(0, n - 1)
+    private fun cell(v: Float, min: Int, n: Int) = floor(v).toInt().coerceIn(min, min + n - 1)
 
-    /** Busca em largura com diagonais, sem cortar quinas. */
-    private fun findPath(si: Int, sj: Int, gi: Int, gj: Int): List<Pair<Int, Int>> {
+    /** Passo ortogonal livre: a célula de destino é chão e não há parede no meio. */
+    private fun canStep(i: Int, j: Int, ni: Int, nj: Int) = !isBlocked(ni, nj) && HouseMap.open(i, j, ni, nj)
+
+    /** Busca em largura com diagonais, sem cortar quinas nem atravessar paredes. Vazia se não há caminho. */
+    /**
+     * [nearest]: sem caminho até a célula (um móvel encaixado entre outros), vai até a célula
+     * alcançável mais perto e faz o último trecho direto, como um móvel de canto pede.
+     */
+    private fun findPath(si: Int, sj: Int, gi: Int, gj: Int, nearest: Boolean = false): List<Pair<Int, Int>> {
         val start = si to sj
         if (si == gi && sj == gj) return listOf(start)
         val prev = HashMap<Pair<Int, Int>, Pair<Int, Int>>()
@@ -498,16 +535,24 @@ class HouseSim(seed: Int = 7, private val canUseSofa: Boolean = true, private va
             val cur = queue.removeFirst()
             if (cur.first == gi && cur.second == gj) break
             for ((di, dj) in dirs) {
-                val ni = cur.first + di; val nj = cur.second + dj
-                if (isBlocked(ni, nj)) continue
-                if (di != 0 && dj != 0 && (isBlocked(cur.first + di, cur.second) || isBlocked(cur.first, cur.second + dj))) continue
+                val ci = cur.first; val cj = cur.second
+                val ni = ci + di; val nj = cj + dj
+                val ok = if (di == 0 || dj == 0) canStep(ci, cj, ni, nj) else
+                    canStep(ci, cj, ni, cj) && canStep(ni, cj, ni, nj) &&
+                        canStep(ci, cj, ci, nj) && canStep(ci, nj, ni, nj)
+                if (!ok) continue
                 val n = ni to nj
                 if (n in prev) continue
                 prev[n] = cur; queue.add(n)
             }
         }
-        val g = gi to gj
-        if (g !in prev) return listOf(start)
+        var g = gi to gj
+        if (g !in prev) {
+            // Saindo de um cantinho fechado (entre a bancada, a mesa e a escada): vai direto.
+            if (prev.size < 8) return listOf(start)
+            if (!nearest) return emptyList()
+            g = prev.keys.minBy { (it.first - gi) * (it.first - gi) + (it.second - gj) * (it.second - gj) }
+        }
         val out = ArrayList<Pair<Int, Int>>()
         var c = g
         while (c != start) { out.add(c); c = prev.getValue(c) }

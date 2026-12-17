@@ -107,6 +107,7 @@ fun TasksScreen(
                 owner = state.member(task.assignedTo),
                 onToggle = { state.complete(task.id) },
                 onClaim = { state.claim(task.id) },
+                onDelete = if (task.canDelete) ({ state.delete(task.id) }) else null,
                 modifier = Modifier
                     .animateItem(fadeInSpec = fadeSpec, placementSpec = placeSpec, fadeOutSpec = fadeOutSpec)
                     .enterOnce(5 + i.coerceAtMost(3), play),
@@ -159,6 +160,7 @@ fun TasksScreen(
                     owner = state.member(task.completedBy ?: task.assignedTo),
                     onToggle = { state.reopen(task.id) },
                     onClaim = {},
+                    onDelete = if (task.canDelete) ({ state.delete(task.id) }) else null,
                     modifier = Modifier.animateItem(fadeInSpec = fadeSpec, placementSpec = placeSpec, fadeOutSpec = fadeOutSpec),
                 )
             }

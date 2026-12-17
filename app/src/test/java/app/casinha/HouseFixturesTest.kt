@@ -72,6 +72,24 @@ class HouseFixturesTest {
         }
     }
 
+    @Test fun walksFromTheLivingRoomToTheBathAndTheBedAroundTheWalls() {
+        for ((id, activity) in listOf("bath" to HouseActivity.Bath, "bed" to HouseActivity.Rest)) {
+            val house = HouseSim(); val clock = Clock(house)
+            house.tapFixture(id)
+            clock.until { house.activity == activity && house.sitting }
+            assertTrue(house.x > 8f)
+        }
+    }
+
+    @Test fun walksOutToTheEndOfThePierButNotIntoTheSea() {
+        val house = HouseSim(); val clock = Clock(house)
+        house.tapFloor(10.5f, 15.5f)
+        clock.until { house.z > 15f }
+        house.tapFloor(20.5f, 2.5f)
+        clock.advance(1f)
+        assertTrue(house.z > 15f)
+    }
+
     @Test fun aReservedObjectCannotBeUsedByAnotherResident() {
         val house = HouseSim()
         house.setMembers(listOf(Member("jo", "Jo", AvatarTone.Blue), Member("ana", "Ana", AvatarTone.Peach)), "jo")

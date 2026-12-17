@@ -22,9 +22,9 @@ import kotlin.math.tan
 private class Mat(
     val c: FloatArray, val c2: FloatArray, val g0: Float, val g1: Float,
     val spec: Float, val shin: Float, val rim: Float, val emis: Float, val mode: Int,
-    val thickness: Float,
+    val thickness: Float, val tex: Int = 0,
 ) {
-    val transparent get() = c[3] < 0.99f || mode == 2 || mode == 5 || mode == 6
+    val transparent get() = c[3] < 0.99f || mode == 2 || mode == 5 || mode == 6 || mode == 7
 }
 
 private fun rgb(hex: Long) = floatArrayOf(((hex shr 16) and 0xFF) / 255f, ((hex shr 8) and 0xFF) / 255f, (hex and 0xFF) / 255f)
@@ -32,10 +32,16 @@ private fun rgb(hex: Long) = floatArrayOf(((hex shr 16) and 0xFF) / 255f, ((hex 
 private fun mat(
     hex: Long, alpha: Float = 1f, hex2: Long? = null, g0: Float = 0f, g1: Float = 0f,
     spec: Float = 0.45f, shin: Float = 28f, rim: Float = 0.12f, emis: Float = 0f, mode: Int = 0,
-    thickness: Float = 0.6f,
+    thickness: Float = 0.6f, tex: Int = 0,
 ): Mat {
     val c = rgb(hex)
-    return Mat(floatArrayOf(c[0], c[1], c[2], alpha), rgb(hex2 ?: hex), g0, g1, spec, shin, rim, emis, mode, thickness)
+    return Mat(floatArrayOf(c[0], c[1], c[2], alpha), rgb(hex2 ?: hex), g0, g1, spec, shin, rim, emis, mode, thickness, tex)
+}
+
+/** Texturas procedurais do shader (uTexKind). */
+private object Tex {
+    const val WOOD = 1; const val SAND = 2; const val STONE = 3; const val FABRIC = 4; const val TILE = 5
+    const val BARK = 6; const val LEAF = 7; const val MARBLE = 8; const val PLASTER = 9
 }
 
 /**
@@ -84,7 +90,7 @@ class HouseRenderer(
 
     /** Camera inputs run on the GL thread, together with simulation and hit testing. */
     fun zoomBy(factor: Float) {
-        if (factor.isFinite() && factor > 0f) zoom = (zoom * factor).coerceIn(1f, 4f)
+        if (factor.isFinite() && factor > 0f) zoom = (zoom * factor).coerceIn(1f, 6f)
     }
 
     fun rotateBy(horizontalDp: Float) {
@@ -104,12 +110,13 @@ class HouseRenderer(
     private var uGrad = 0; private var uMat = 0; private var uMode = 0; private var uCam = 0; private var uSun = 0; private var uTime = 0
     private var skyTime = 0; private var pxTex = 0; private var pxLow = 0
     private var uScene = 0; private var uView = 0; private var uScreen = 0; private var uThickness = 0
+    private var uTexKind = 0
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val vp = FloatArray(16)
     private val invVp = FloatArray(16); private val cam = FloatArray(3)
     private val tmp = FloatArray(16); private val nrm = FloatArray(16)
 
-    private val pool = ArrayList<FloatArray>().apply { repeat(if (portrait) 96 else 700) { add(FloatArray(16)) } }
+    private val pool = ArrayList<FloatArray>().apply { repeat(if (portrait) 96 else 1600) { add(FloatArray(16)) } }
     private var pi = 0
     private val boxes = HashMap<String, Mesh>()
     private lateinit var sphere: Mesh
@@ -121,24 +128,25 @@ class HouseRenderer(
     private lateinit var arcBand: Mesh
     private lateinit var pool2: Mesh
     private lateinit var sea: Mesh
+    private lateinit var torus: Mesh
     private var startNanos = 0L
     private var t = 0f
 
     // transparentes adiados (ordenados de trás para frente)
-    private val dMesh = arrayOfNulls<Mesh>(160)
-    private val dMat = arrayOfNulls<Mat>(160)
-    private val dM = arrayOfNulls<FloatArray>(160)
-    private val dDist = FloatArray(160)
-    private val order = IntArray(160)
+    private val dMesh = arrayOfNulls<Mesh>(420)
+    private val dMat = arrayOfNulls<Mat>(420)
+    private val dM = arrayOfNulls<FloatArray>(420)
+    private val dDist = FloatArray(420)
+    private val order = IntArray(420)
     private var dn = 0
 
     // ---------- materiais ----------
-    private val mFloor = mat(0xF8F2E9, hex2 = 0xE4D9CB, mode = 3, spec = 0.35f, shin = 40f)
-    private val mWall = mat(0xFFF6EA, spec = 0.1f)
-    private val mWallSide = mat(0xF3E6D3, spec = 0.1f)
+    private val mFloor = mat(0xF8F2E9, hex2 = 0xE4D9CB, mode = 3, spec = 0.35f, shin = 40f, tex = Tex.PLASTER)
+    private val mWall = mat(0xFFF6EA, spec = 0.1f, tex = Tex.PLASTER)
+    private val mWallSide = mat(0xF3E6D3, spec = 0.1f, tex = Tex.PLASTER)
     private val mMint = mat(0x9FE6D6, spec = 0.6f, shin = 40f, rim = 0.2f)
     private val mMintDeep = mat(0x6FCFBF, spec = 0.6f, shin = 40f, rim = 0.2f)
-    private val mSofa = mat(0xAEEBD6, spec = 0.35f, shin = 18f, rim = 0.25f)
+    private val mSofa = mat(0xAEEBD6, spec = 0.2f, shin = 14f, rim = 0.25f, tex = Tex.FABRIC)
     private val mWhite = mat(0xFFFFFF, spec = 0.55f, shin = 36f, rim = 0.15f)
     private val mCream = mat(0xF6EADA, spec = 0.4f, shin = 30f)
     private val mGlass = mat(0xCFF3FF, alpha = 0.26f, spec = 1.4f, shin = 90f, rim = 0.7f)
@@ -148,8 +156,8 @@ class HouseRenderer(
     private val mPool = mat(0x3CC8F0, hex2 = 0xE6FBFF, mode = 1, spec = 1.0f, shin = 60f)
     private val mSea = mat(0x2AAFE0, hex2 = 0xCFF5FF, mode = 1, spec = 0.8f, shin = 60f)
     private val mWindow = mat(0x9EDCFF, hex2 = 0xE8F8FF, g0 = -1f, g1 = 1f, mode = 4)
-    private val mRug = mat(0xC4EFE6, spec = 0.05f, rim = 0.1f)
-    private val mLeaf = mat(0x8EE35C, hex2 = 0x2FA64A, g0 = -1f, g1 = 1f, spec = 0.6f, shin = 30f, rim = 0.2f)
+    private val mRug = mat(0xC4EFE6, spec = 0.05f, rim = 0.1f, tex = Tex.FABRIC)
+    private val mLeaf = mat(0x8EE35C, hex2 = 0x2FA64A, g0 = -1f, g1 = 1f, spec = 0.6f, shin = 30f, rim = 0.2f, tex = Tex.LEAF)
     private val mPot = mat(0xD9F6F2, spec = 1f, shin = 60f, rim = 0.35f)
     private val mFruit = mat(0xFFC93C, spec = 0.7f, shin = 30f)
     private val mFlower = mat(0xFF8FB8, spec = 0.5f, shin = 20f, rim = 0.2f)
@@ -158,7 +166,7 @@ class HouseRenderer(
     private val mCap = mat(0x168DF2, spec = 0.45f, shin = 48f)
     private val mCapBrim = mat(0x0966C6, spec = 0.45f, shin = 48f)
     private val mHeadphone = mat(0xF5FCFF, spec = 0.7f, shin = 65f)
-    private val mCushion = mat(0x246876, spec = 0.35f)
+    private val mCushion = mat(0x246876, spec = 0.35f, tex = Tex.FABRIC)
     private val mHeadphoneAccent = mat(0x1BD4DD, spec = 0.8f, shin = 70f)
     private val mBeanie = mat(0xA270F2, spec = 0.2f, shin = 18f)
     private val mBeanieBand = mat(0x704AD4, spec = 0.2f, shin = 18f)
@@ -169,6 +177,42 @@ class HouseRenderer(
     private val mBlush = mat(0xFF9DB3, alpha = 0.7f, mode = 6)
     private val mMouth = mat(0xB8324F, mode = 6)
     private val mTongue = mat(0xFF7A90, mode = 6)
+    // praia
+    private val mSand = mat(0xFBE9BF, hex2 = 0xF1D59C, g0 = 0.6f, g1 = 1f, spec = 0.12f, shin = 12f, tex = Tex.SAND)
+    private val mWetSand = mat(0xE3C68E, spec = 0.35f, shin = 30f, tex = Tex.SAND)
+    private val mFoam = mat(0xFFFFFF, alpha = 0.75f, mode = 2)
+    private val mShallow = mat(0x6FF2E4, alpha = 0.5f, mode = 2)
+    private val mWood = mat(0xD39A62, spec = 0.25f, shin = 16f, tex = Tex.WOOD)
+    private val mWoodDark = mat(0xA9703F, spec = 0.2f, shin = 14f, tex = Tex.WOOD)
+    private val mRock = mat(0xB4BEC8, hex2 = 0x8A97A5, g0 = -1f, g1 = 1f, spec = 0.3f, shin = 22f, rim = 0.12f, tex = Tex.STONE)
+    private val mTrunk = mat(0xC79B67, hex2 = 0xA67A4C, g0 = 0f, g1 = 1f, spec = 0.2f, shin = 14f, tex = Tex.BARK)
+    private val mFrond = mat(0x7EE04F, hex2 = 0x239E45, g0 = -1f, g1 = 1f, spec = 0.55f, shin = 26f, rim = 0.22f, tex = Tex.LEAF)
+    private val mCoconut = mat(0x7A5532, spec = 0.4f, shin = 20f)
+    private val mWaterfall = mat(0xCFF6FF, alpha = 0.72f, mode = 7)
+    private val mMist = mat(0xFFFFFF, alpha = 0.5f, spec = 0.2f, rim = 0.5f)
+    private val mRingPink = mat(0xFF7FB8, spec = 0.9f, shin = 50f, rim = 0.25f)
+    private val mRingOrange = mat(0xFF6A3D, spec = 0.6f, shin = 40f)
+    private val mHull = mat(0xFFFFFF, spec = 0.9f, shin = 60f, rim = 0.2f)
+    private val mStripe = mat(0x1E7BE0, spec = 0.8f, shin = 55f)
+    private val mIsland = mat(0x56C46A, hex2 = 0x2E8F4E, g0 = 0f, g1 = 1f, spec = 0.15f, shin = 14f, tex = Tex.STONE)
+    private val mCloud = mat(0xFFFFFF, spec = 0.05f, rim = 0.3f, emis = 0.45f)
+    private val mBird = mat(0xFFFFFF, spec = 0.3f, emis = 0.2f)
+    private val mTowel = mat(0x46C8F0, spec = 0.15f, tex = Tex.FABRIC)
+    private val mStar = mat(0xFF9B4A, spec = 0.4f, shin = 20f)
+    private val mSkylight = mat(0x9FE8FF, alpha = 0.6f, spec = 1.4f, shin = 90f, rim = 0.6f, emis = 0.35f)
+    private val mLampGlow = mat(0xFFE7A3, spec = 0.6f, shin = 30f, emis = 0.9f)
+    // cômodos novos
+    private val mTile = mat(0xEEF8FB, spec = 0.7f, shin = 60f, tex = Tex.TILE)
+    private val mTileAqua = mat(0x9EDDF0, spec = 0.7f, shin = 60f, tex = Tex.TILE)
+    private val mMarble = mat(0xFAFCFD, spec = 0.9f, shin = 70f, tex = Tex.MARBLE)
+    private val mMirror = mat(0xD7F1FF, hex2 = 0xA8DDF5, g0 = -1f, g1 = 1f, spec = 1.6f, shin = 110f, rim = 0.5f, emis = 0.25f)
+    private val mLinen = mat(0xFFFFFF, spec = 0.12f, shin = 10f, tex = Tex.FABRIC)
+    private val mDuvet = mat(0x8FD8F2, hex2 = 0x6CC3E8, g0 = -1f, g1 = 1f, spec = 0.15f, shin = 10f, tex = Tex.FABRIC)
+    private val mHeadboard = mat(0xCFEFF4, spec = 0.15f, tex = Tex.FABRIC)
+    private val mOak = mat(0xE6C08F, spec = 0.3f, shin = 22f, tex = Tex.WOOD)
+    private val mBubble = mat(0xFFFFFF, alpha = 0.6f, spec = 1.2f, shin = 80f, rim = 0.7f)
+    private val mBathWater = mat(0x7FE3F7, hex2 = 0xE6FBFF, mode = 1, spec = 1.0f, shin = 60f)
+    private val mBook = arrayOf(mat(0xFF8FB8, spec = 0.3f), mat(0x46C8F0, spec = 0.3f), mat(0xFFC93C, spec = 0.3f), mat(0x8EE35C, spec = 0.3f))
     private var lastColor: Color? = null
     private lateinit var mBody: Mat
     private lateinit var mHead: Mat
@@ -189,6 +233,7 @@ class HouseRenderer(
         skyTime = u(skyProg, "uTime"); pxTex = u(pixelProg, "uTex"); pxLow = u(pixelProg, "uLow")
         uScene = u(sceneProg, "uScene"); uView = u(sceneProg, "uView")
         uScreen = u(sceneProg, "uScreen"); uThickness = u(sceneProg, "uThickness")
+        uTexKind = u(sceneProg, "uTexKind")
 
         sphere = MeshBuilder.sphere()
         cyl = MeshBuilder.roundedCylinder(0.18f)
@@ -209,6 +254,11 @@ class HouseRenderer(
             arcBand = MeshBuilder.arcStrip(3.0f, 0.12f, (PI / 2).toFloat(), PI.toFloat(), 28)
             pool2 = MeshBuilder.sector(2.95f, (PI / 2).toFloat(), PI.toFloat(), 28)
             sea = MeshBuilder.quad(80f)
+            // boia: rosca de revolução (perfil circular em volta do raio maior)
+            torus = MeshBuilder.lathe((0..12).map { i ->
+                val a = -PI / 2 + 2 * PI * i / 12
+                (1f + 0.42f * cos(a).toFloat()) to (0.42f * sin(a).toFloat())
+            }, 20)
         }
         GLES30.glGenFramebuffers(1, fbo, 0)
         GLES30.glGenTextures(1, tex, 0)
@@ -244,7 +294,7 @@ class HouseRenderer(
         boxes.values.forEach { it.release() }
         boxes.clear()
         listOf(sphere, cyl, bell, hatDome, headphoneBand).forEach { it.release() }
-        if (!portrait) listOf(glassArc, arcBand, pool2, sea).forEach { it.release() }
+        if (!portrait) listOf(glassArc, arcBand, pool2, sea, torus).forEach { it.release() }
         GLES30.glDeleteFramebuffers(1, fbo, 0)
         GLES30.glDeleteTextures(1, tex, 0)
         GLES30.glDeleteTextures(1, transmissionTex, 0)
@@ -268,17 +318,21 @@ class HouseRenderer(
         }
         val fovY = 30f
         val tanY = tan(Math.toRadians(fovY / 2.0)).toFloat()
-        val halfW = if (compact) 5.9f else 5.4f
-        val halfH = if (compact) 3.3f else 3.4f
+        // 1x: a ilha inteira (casa, piscina, praia e píer); em tela alta, casa e piscina
+        val halfW = if (aspect < 1f) 8.6f else if (compact) 11f else 10.5f
+        val halfH = if (compact) 5.6f else 6.2f
         val dist = max(halfW / (tanY * aspect), halfH / tanY) / zoom
         val yaw = Math.toRadians((-20f + yawOffset).toDouble())
         val pitch = Math.toRadians(if (compact) 32.0 else 36.0)
-        // Progressively frame the character as we zoom in; at 1x show the whole room.
-        val follow = ((zoom - 1f) / 1.5f).coerceIn(0f, 1f)
-        val tx = 4.2f + (sim.x - 4.2f) * follow
-        val roomY = if (compact) 0.95f else 0.8f
+        // Aproximando, a câmera vai do centro da ilha até o personagem.
+        // Em 1x a câmera já acompanha um pouco, para o passeio pela praia não sair da tela.
+        val follow = (0.35f + (zoom - 1f) / 2.2f).coerceIn(0f, 1f)
+        val cx0 = if (aspect < 1f) 4.6f else 5.6f
+        val cz0 = if (aspect < 1f) 4.0f else 6.2f
+        val tx = cx0 + (sim.x - cx0) * follow
+        val roomY = if (compact) 0.7f else 0.6f
         val ty = roomY + (sim.y + 0.6f - roomY) * follow
-        val tz = 3.1f + (sim.z - 3.1f) * follow
+        val tz = cz0 + (sim.z - cz0) * follow
         cam[0] = tx + (dist * cos(pitch) * sin(yaw)).toFloat()
         cam[1] = ty + (dist * sin(pitch)).toFloat()
         cam[2] = tz + (dist * cos(pitch) * cos(yaw)).toFloat()
@@ -286,7 +340,47 @@ class HouseRenderer(
         Matrix.setLookAtM(view, 0, cam[0], cam[1], cam[2], tx, ty, tz, 0f, 1f, 0f)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
         Matrix.invertM(invVp, 0, vp, 0)
+        extractFrustum()
     }
+
+    // ---------- recorte pelo campo de visão ----------
+
+    /** Seis planos do frustum (a, b, c, d), tirados da matriz de visão × projeção. */
+    private val planes = FloatArray(24)
+
+    private fun extractFrustum() {
+        for (p in 0 until 6) {
+            val axis = p / 2
+            val sign = if (p % 2 == 0) 1f else -1f
+            val a = vp[3] + sign * vp[axis]
+            val b = vp[7] + sign * vp[4 + axis]
+            val c = vp[11] + sign * vp[8 + axis]
+            val d = vp[15] + sign * vp[12 + axis]
+            val l = sqrt(a * a + b * b + c * c)
+            planes[p * 4] = a / l; planes[p * 4 + 1] = b / l; planes[p * 4 + 2] = c / l; planes[p * 4 + 3] = d / l
+        }
+    }
+
+    /**
+     * Esfera dentro do campo de visão? Grupos fora da tela não são desenhados nem animados:
+     * as animações são funções do tempo, então pular quadros não deixa nada para trás.
+     */
+    private fun visible(x: Float, y: Float, z: Float, r: Float): Boolean {
+        for (p in 0 until 6) {
+            val i = p * 4
+            if (planes[i] * x + planes[i + 1] * y + planes[i + 2] * z + planes[i + 3] < -r) return false
+        }
+        return true
+    }
+
+    /** Distância da câmera, para trocar o nível de detalhe (menos folhas, menos peças). */
+    private fun far(x: Float, z: Float, limit: Float): Boolean {
+        val dx = x - cam[0]; val dz = z - cam[2]
+        return dx * dx + dz * dz > limit * limit
+    }
+
+    /** Força da animação: zero com "remover animações" do Android. */
+    private val motion get() = if (reducedMotion) 0f else 1f
 
     /** Toque em px da view: personagem → pulinho; sofá → senta; chão → anda até lá. */
     fun tap(px: Float, py: Float) {
@@ -317,7 +411,7 @@ class HouseRenderer(
         var nearest = rayBox(o, d, s.x0 - 0.1f, 0f, s.z0 - 0.1f, s.x1, 1.1f, s.z1 + 0.1f)
         for (fixture in HouseFixtures.all) {
             val low = if (fixture.id == "sink") 0.8f else 0f
-            val high = when (fixture.id) { "fridge" -> 1.9f; "sink" -> 1.3f; else -> 1.05f }
+            val high = when (fixture.id) { "fridge" -> 1.9f; "sink" -> 1.3f; "bed" -> 0.95f; "bath" -> 0.75f; else -> 1.05f }
             val distance = rayBox(o, d, fixture.x0, low, fixture.z0, fixture.x1, high, fixture.z1)
             if (distance < nearest) { nearest = distance; objectId = fixture.id }
         }
@@ -329,7 +423,7 @@ class HouseRenderer(
         if (d[1] < -1e-4f) {
             val tf = -o[1] / d[1]
             val fx = o[0] + d[0] * tf; val fz = o[2] + d[2] * tf
-            if (fx in 0f..8f && fz in 0f..6f) sim.tapFloor(fx, fz)
+            sim.tapFloor(fx, fz)
         }
     }
 
@@ -501,6 +595,7 @@ class HouseRenderer(
         GLES30.glUniform2f(uGrad, mat.g0, mat.g1)
         GLES30.glUniform4f(uMat, mat.spec, mat.shin, mat.rim, mat.emis)
         GLES30.glUniform1i(uMode, mat.mode)
+        GLES30.glUniform1i(uTexKind, mat.tex)
         if (mat.mode == 5 || mat.mode == 6) {
             GLES30.glEnable(GLES30.GL_CULL_FACE)
             GLES30.glCullFace(GLES30.GL_BACK)
@@ -529,8 +624,9 @@ class HouseRenderer(
     // ---------- a cena ----------
 
     private fun buildScene() {
-        // mar e base
-        draw(sea, trs(null, 4f, -0.42f, 3f), mSea)
+        // mar acompanha a câmera (a borda nunca aparece) e a ilha de areia em volta da casa
+        draw(sea, trs(null, cam[0], -0.42f, cam[2]), mSea)
+        beach()
         draw(box(4.15f, 0.22f, 3.15f, 0.12f), trs(null, 4f, -0.22f, 3f), mFloor)
         draw(pool2, trs(null, 8f, 0.015f, 0f), mPool)
 
@@ -557,10 +653,394 @@ class HouseRenderer(
         draw(box(0.25f, 0.05f, 0.25f, 0.05f), trs(null, 7.3f, 0.45f, 1.25f, ry = 35f, rx = -40f), mWhite)
 
         rug(); kitchen(); dining(); stairs(); sofa(); coffeeTable(); lamps(); plants()
+        upperFloor(); wing(); poolArea(); deckAndPier(); boat(); palms(); beachProps(); horizon(); birds()
         for (actor in sim.residents) {
             updateJellyColors(actor.color)
             character(actor)
         }
+    }
+
+    // ---------- praia (referência "Casa da Praia") ----------
+
+    private fun beach() {
+        val m = motion
+        // areia seca por cima, faixa de areia molhada e espuma que vai e volta
+        val ix = HouseMap.ISLAND_X; val iz = HouseMap.ISLAND_Z
+        val rx = HouseMap.ISLAND_RX; val rz = HouseMap.ISLAND_RZ
+        draw(cyl, trs(null, ix, -0.95f, iz, sx = rx, sy = 0.9f, sz = rz), mSand)
+        draw(cyl, trs(null, ix, -0.95f, iz, sx = rx + 0.6f, sy = 0.62f, sz = rz + 0.6f), mWetSand)
+        val wave = 0.5f + 0.5f * sin(t * 0.85f) * m
+        draw(cyl, trs(null, ix, -0.412f, iz, sx = rx + 0.8f + wave * 0.5f, sy = 0.002f, sz = rz + 0.8f + wave * 0.45f), mFoam)
+        draw(cyl, trs(null, ix, -0.416f, iz, sx = rx + 6f, sy = 0.002f, sz = rz + 5.5f), mShallow)
+    }
+
+    /** Suíte de vidro no pavimento de cima, só no fundo, para a sala continuar à vista. */
+    private fun upperFloor() {
+        if (!visible(3.9f, 4.2f, 0.4f, 5.2f)) return
+        val m = motion
+        draw(box(4.35f, 0.08f, 0.85f, 0.05f), trs(null, 3.9f, 3.08f, 0.45f), mWhite)
+        for (x in floatArrayOf(-0.1f, 8f)) draw(cyl, trs(null, x, 0f, 1.2f, sx = 0.07f, sy = 3.05f, sz = 0.07f), mWhite)
+        // sala de leitura de cima: fundo e laterais de reboco, frente de vidro com caixilhos
+        draw(box(3.0f, 0.95f, 0.06f, 0.03f), trs(null, 3.6f, 4.12f, -0.26f), mWall)
+        for (x in floatArrayOf(0.62f, 6.58f)) draw(box(0.06f, 0.95f, 0.62f, 0.03f), trs(null, x, 4.12f, 0.35f), mWallSide)
+        draw(box(3.0f, 0.95f, 0.02f, 0.02f), trs(null, 3.6f, 4.12f, 0.96f), mGlass)
+        for (k in 0..6) draw(box(0.025f, 0.95f, 0.025f, 0.01f), trs(null, 0.62f + k * 0.993f, 4.12f, 0.96f), mWhite)
+        draw(box(3.0f, 0.03f, 0.03f, 0.02f), trs(null, 3.6f, 5.05f, 0.96f), mWhite)
+        // poltrona, estante com livros e luminária
+        draw(box(0.34f, 0.12f, 0.32f, 0.1f), trs(null, 2.2f, 3.35f, 0.35f), mHeadboard)
+        draw(box(0.34f, 0.28f, 0.08f, 0.08f), trs(null, 2.2f, 3.6f, 0.05f), mHeadboard)
+        for (sx in floatArrayOf(-0.32f, 0.32f)) draw(box(0.06f, 0.2f, 0.3f, 0.06f), trs(null, 2.2f + sx, 3.45f, 0.35f), mHeadboard)
+        draw(box(0.7f, 0.6f, 0.15f, 0.03f), trs(null, 4.6f, 3.78f, -0.08f), mOak)
+        for (row in 0..2) {
+            draw(box(0.66f, 0.015f, 0.14f, 0.01f), trs(null, 4.6f, 3.38f + row * 0.38f, -0.06f), mWhite)
+            for (b in 0..5) draw(box(0.04f, 0.13f, 0.1f, 0.01f),
+                trs(null, 4.05f + b * 0.12f + row * 0.05f, 3.53f + row * 0.38f, -0.06f, rz = if (b == 5) 12f else 0f), mBook[(b + row) % 4])
+        }
+        draw(cyl, trs(null, 1.5f, 3.17f, 0.6f, sx = 0.025f, sy = 1.1f, sz = 0.025f), mSilver)
+        draw(sphere, trs(null, 1.5f, 4.3f + sin(t * 1.2f) * 0.02f * m, 0.6f, sx = 0.16f, sy = 0.16f, sz = 0.16f), mGlow)
+        // telhado reto com beiral arredondado e clarabóia que brilha
+        draw(box(3.4f, 0.1f, 0.95f, 0.1f), trs(null, 3.6f, 5.18f, 0.38f), mWhite)
+        draw(box(3.5f, 0.04f, 0.12f, 0.04f), trs(null, 3.6f, 5.1f, 1.38f), mWhite)
+        draw(box(1.3f, 0.03f, 0.42f, 0.03f), trs(null, 4.0f, 5.29f, 0.38f), mSkylight)
+        // varanda: guarda-corpo de vidro e duas cadeiras
+        draw(box(4.3f, 0.3f, 0.02f, 0.02f), trs(null, 3.9f, 3.48f, 1.28f), mGlass)
+        draw(box(4.32f, 0.022f, 0.03f, 0.02f), trs(null, 3.9f, 3.8f, 1.28f), mSilver)
+        for (x in floatArrayOf(6.3f, 7.1f)) {
+            draw(box(0.22f, 0.05f, 0.24f, 0.05f), trs(null, x, 3.38f, 1.0f), mWhite)
+            draw(box(0.22f, 0.18f, 0.04f, 0.04f), trs(null, x, 3.55f, 0.78f, rx = -12f), mWhite)
+        }
+    }
+
+    /** Piscina do lado esquerdo, cascata nas pedras e a boia rosa. */
+    private fun poolArea() {
+        if (!visible(-2.6f, 0.8f, 4.3f, 4.2f)) return
+        val m = motion
+        val cx = -2.65f; val cz = 4.6f
+        // borda clara e a água (mesmo shader do mar, então as cáusticas andam sozinhas)
+        // a água fica acima da areia (topo da areia em y -0,05) e a borda um pouco acima dela
+        draw(box(2.05f, 0.1f, 0.2f, 0.06f), trs(null, cx, 0.04f, cz - 2.1f), mCream)
+        draw(box(2.05f, 0.1f, 0.2f, 0.06f), trs(null, cx, 0.04f, cz + 2.1f), mCream)
+        draw(box(0.2f, 0.1f, 2.3f, 0.06f), trs(null, cx - 2.05f, 0.04f, cz), mCream)
+        draw(box(0.2f, 0.1f, 2.3f, 0.06f), trs(null, cx + 2.05f, 0.04f, cz), mCream)
+        draw(box(1.9f, 0.04f, 1.95f, 0.02f), trs(null, cx, 0.03f, cz), mPool)
+        // pedras atrás da piscina
+        val rocks = arrayOf(
+            floatArrayOf(-3.9f, 0.5f, 2.0f, 0.9f, 0.9f, 0.7f), floatArrayOf(-2.9f, 0.8f, 1.7f, 0.8f, 1.2f, 0.6f),
+            floatArrayOf(-2.0f, 0.45f, 2.0f, 0.65f, 0.7f, 0.55f), floatArrayOf(-4.6f, 0.3f, 3.0f, 0.6f, 0.5f, 0.7f),
+            floatArrayOf(-3.3f, 1.55f, 1.55f, 0.55f, 0.5f, 0.45f),
+        )
+        for (r in rocks) draw(sphere, trs(null, r[0], r[1], r[2], ry = r[0] * 40f, sx = r[3], sy = r[4], sz = r[5]), mRock)
+        // cascata: lâmina de água com faixas descendo + respingos que pulsam na base
+        draw(box(0.34f, 0.85f, 0.03f, 0.02f), trs(null, -3.0f, 1.05f, 2.42f, rx = 6f), mWaterfall)
+        draw(box(0.3f, 0.02f, 0.18f, 0.02f), trs(null, -3.0f, 1.88f, 2.3f), mWaterfall)
+        for (i in 0..5) {
+            val ph = (t * 1.3f * m + i / 6f) % 1f
+            val s = 0.08f + ph * 0.14f
+            draw(sphere, trs(null, -3.0f + (i - 2.5f) * 0.11f, 0.0f + ph * 0.18f, 2.6f + ph * 0.25f, sx = s, sy = s * 0.6f, sz = s), mMist)
+        }
+        // boia rosa dando voltas devagar
+        val a = t * 0.25f * m
+        val bob = sin(t * 1.6f) * 0.025f * m
+        draw(torus, trs(null, cx + cos(a) * 0.9f, 0.1f + bob, cz + 0.4f + sin(a) * 0.7f, rz = sin(t * 1.1f) * 4f * m, sx = 0.38f, sy = 0.38f, sz = 0.38f), mRingPink)
+        // flores e folhagem na borda
+        for (f in HouseMap.flowerBeds) flowers(f[0], f[1], f[2].toInt())
+    }
+
+    private fun flowers(x: Float, z: Float, n: Int) {
+        if (!visible(x, 0.4f, z, 0.9f)) return
+        val m = motion
+        for (i in 0 until 5) {
+            val a = i * 1.26f
+            draw(sphere, trs(null, x + cos(a) * 0.32f, 0.22f, z + sin(a) * 0.3f, ry = i * 70f, rx = 25f + sin(t * 1.4f + i) * 6f * m,
+                sx = 0.1f, sy = 0.34f, sz = 0.04f), mLeaf)
+        }
+        for (i in 0 until n) {
+            val a = i * 2.1f + x
+            val sway = sin(t * 1.7f + i + z) * 0.03f * m
+            draw(sphere, trs(null, x + cos(a) * 0.2f + sway, 0.42f + i * 0.06f, z + sin(a) * 0.18f, sx = 0.11f, sy = 0.07f, sz = 0.11f), mFlower)
+            draw(sphere, trs(null, x + cos(a) * 0.2f + sway, 0.46f + i * 0.06f, z + sin(a) * 0.18f, sx = 0.03f, sy = 0.03f, sz = 0.03f), mFruit)
+        }
+    }
+
+    /** Deque na frente da casa, píer até o mar com postes de luz e plataforma de pesca. */
+    private fun deckAndPier() {
+        val m = motion
+        if (visible(4f, 0f, 7.0f, 6.5f)) {
+            // deque de madeira na frente da sala
+            draw(box(6.6f, 0.03f, 0.62f, 0.02f), trs(null, 6.5f, -0.02f, 6.62f), mWood)
+            for (x in floatArrayOf(-0.05f, 4f, 8.05f, 13.05f)) draw(box(0.05f, 0.05f, 0.62f, 0.02f), trs(null, x, -0.03f, 6.62f), mWoodDark)
+            for (x in floatArrayOf(-0.05f, 8.05f)) draw(cyl, trs(null, x, 0f, 6f, sx = 0.07f, sy = 3.05f, sz = 0.07f), mWhite)
+        }
+        val px = HouseMap.PIER_X
+        val z0 = HouseMap.PIER_Z0; val z1 = HouseMap.PIER_Z1
+        if (visible(px, 0.4f, (z0 + z1) / 2, (z1 - z0) / 2 + 1.5f)) {
+            val lod = far(px, (z0 + z1) / 2, 34f)
+            // ligação do deque com o píer
+            draw(box(1.4f, 0.03f, 0.6f, 0.02f), trs(null, 9.3f, -0.02f, 6.6f), mWood)
+            val step = if (lod) 0.64f else 0.32f
+            var z = z0
+            var k = 0
+            while (z < z1) {
+                draw(box(0.62f, 0.035f, step * 0.42f, 0.015f), trs(null, px, 0.0f, z), if (k % 3 == 0) mWoodDark else mWood)
+                z += step; k++
+            }
+            // estacas, postes e luzes que respiram (cada uma num ritmo)
+            var i = 0
+            var zz = z0 + 0.4f
+            while (zz < z1) {
+                for (side in intArrayOf(-1, 1)) {
+                    val sx = px + side * 0.62f
+                    draw(cyl, trs(null, sx, -1.1f, zz, sx = 0.07f, sy = 1.15f, sz = 0.07f), mWoodDark)
+                    draw(cyl, trs(null, sx, 0f, zz, sx = 0.04f, sy = 0.62f, sz = 0.04f), mWoodDark)
+                    val glow = 0.85f + 0.15f * sin(t * 2.2f * m + i * 1.7f + side)
+                    draw(sphere, trs(null, sx, 0.7f, zz, sx = 0.09f * glow, sy = 0.09f * glow, sz = 0.09f * glow), mLampGlow)
+                    if (!lod && zz + 1.6f < z1) {
+                        // corda entre os postes
+                        draw(cyl, trs(null, sx, 0.45f, zz, rx = 90f, sx = 0.012f, sy = 1.6f, sz = 0.012f), mCream)
+                    }
+                }
+                zz += 1.6f; i++
+            }
+        }
+        // plataforma do fim com toldo, caixa térmica e boia salva-vidas
+        val ez = HouseMap.PLATFORM_Z
+        if (visible(px, 0.8f, ez, 2.6f)) {
+            draw(box(1.7f, 0.05f, 1.2f, 0.03f), trs(null, px, 0f, ez), mWood)
+            for ((dx, dz) in listOf(-1.5f to -1f, 1.5f to -1f, -1.5f to 1f, 1.5f to 1f)) {
+                draw(cyl, trs(null, px + dx, -1.1f, ez + dz, sx = 0.08f, sy = 1.15f, sz = 0.08f), mWoodDark)
+                draw(cyl, trs(null, px + dx, 0f, ez + dz, sx = 0.04f, sy = 1.6f, sz = 0.04f), mWhite)
+            }
+            val flap = sin(t * 2.6f) * 1.2f * m
+            draw(box(1.65f, 0.04f, 1.15f, 0.04f), trs(null, px, 1.65f, ez, rx = flap), mWhite)
+            draw(box(1.2f, 0.02f, 0.8f, 0.02f), trs(null, px, 1.7f, ez, rx = flap), mSkylight)
+            draw(box(0.3f, 0.2f, 0.2f, 0.06f), trs(null, px + 0.9f, 0.25f, ez + 0.4f), mStripe)
+            draw(box(0.31f, 0.03f, 0.21f, 0.02f), trs(null, px + 0.9f, 0.46f, ez + 0.4f), mWhite)
+            draw(torus, trs(null, px - 1.5f, 0.9f, ez + 1.05f, rx = 90f, sx = 0.2f, sy = 0.2f, sz = 0.2f), mRingOrange)
+            draw(cyl, trs(null, px - 0.8f, 0f, ez - 0.6f, sx = 0.18f, sy = 0.32f, sz = 0.18f), mPot)
+            flowers(px - 0.8f, ez - 0.6f, 1)
+        }
+    }
+
+    /** Lancha amarrada ao lado da plataforma: balança e deixa ondinhas. */
+    private fun boat() {
+        val bx = 13.2f; val bz = 15.2f
+        if (!visible(bx, 0f, bz, 2.6f)) return
+        val m = motion
+        val bob = sin(t * 1.25f) * 0.07f * m
+        val roll = sin(t * 0.9f) * 3.5f * m
+        val pitch = sin(t * 1.25f + 1f) * 1.8f * m
+        val g = trs(null, bx, -0.38f + bob, bz, ry = -8f, rz = roll, rx = pitch)
+        draw(sphere, trs(g, 0f, 0f, 0f, sx = 0.78f, sy = 0.36f, sz = 1.9f), mHull)
+        draw(sphere, trs(g, 0f, 0.05f, 0f, sx = 0.8f, sy = 0.08f, sz = 1.92f), mStripe)
+        draw(box(0.62f, 0.04f, 1.5f, 0.04f), trs(g, 0f, 0.32f, 0.05f), mCream)
+        draw(box(0.48f, 0.22f, 0.32f, 0.08f), trs(g, 0f, 0.55f, -0.1f), mGlass)
+        draw(box(0.5f, 0.03f, 0.5f, 0.03f), trs(g, 0f, 0.95f, 0.0f), mWhite)
+        for (dx in floatArrayOf(-0.42f, 0.42f)) draw(cyl, trs(g, dx, 0.34f, 0.15f, sx = 0.02f, sy = 0.62f, sz = 0.02f), mSilver)
+        draw(box(0.14f, 0.24f, 0.12f, 0.05f), trs(g, 0f, 0.35f, 1.85f), mSilver)
+        // ondinhas em volta do casco
+        for (i in 0..1) {
+            val ph = (t * 0.45f * m + i * 0.5f) % 1f
+            val s = 1.0f + ph * 1.4f
+            draw(cyl, trs(null, bx, -0.41f + i * 0.001f, bz, sx = s, sy = 0.002f, sz = s * 2.1f),
+                if (ph < 0.5f) mFoam else mShallow)
+        }
+    }
+
+    /** Coqueiros: tronco curvo em segmentos, folhas que caem e balançam com o vento. */
+    private fun palms() {
+        for (p in HouseMap.palms) palm(p[0], p[1], p[2], p[3], p[4])
+    }
+
+    private fun palm(x: Float, z: Float, height: Float, lean: Float, seed: Float) {
+        if (!visible(x, height * 0.6f, z, height * 0.75f)) return
+        val m = motion
+        val lod = far(x, z, 30f)
+        val wind = sin(t * 1.05f + seed * 1.3f) * 2.2f * m
+        draw(cyl, trs(null, x, 0.012f, z, sx = 1.2f, sy = 0.001f, sz = 1.0f), mShadow)
+        val segs = if (lod) 3 else 6
+        val len = height / segs
+        var top = trs(null, x, -0.05f, z, ry = seed * 47f)
+        for (i in 0 until segs) {
+            val seg = trs(top, rz = lean / segs + wind * (i + 1) / segs)
+            val r = 0.17f - i * 0.012f * (6f / segs)
+            draw(cyl, trs(seg, sx = r, sy = len * 1.04f, sz = r), mTrunk)
+            top = trs(seg, ty = len)
+        }
+        val fronds = if (lod) 6 else 9
+        for (k in 0 until fronds) {
+            val flutter = sin(t * 2.4f + k * 1.3f + seed) * 4f * m
+            val f = trs(top, ry = k * (360f / fronds) + seed * 21f, rx = 52f + (k % 3) * 9f + flutter)
+            draw(sphere, trs(f, 0f, 0.55f, 0f, sx = 0.2f, sy = 0.62f, sz = 0.05f), mFrond)
+            if (!lod) {
+                val tip = trs(f, 0f, 1.05f, 0f, rx = 38f + flutter * 0.5f)
+                draw(sphere, trs(tip, 0f, 0.42f, 0f, sx = 0.15f, sy = 0.5f, sz = 0.04f), mFrond)
+            }
+        }
+        if (!lod) for (k in 0..2) {
+            val a = k * 2.1f
+            draw(sphere, trs(top, cos(a) * 0.14f, -0.1f, sin(a) * 0.14f, sx = 0.11f, sy = 0.11f, sz = 0.11f), mCoconut)
+        }
+    }
+
+    /** Guarda-sol, espreguiçadeiras, pedras, estrela-do-mar e conchas na areia. */
+    private fun beachProps() {
+        val m = motion
+        if (visible(5.6f, 0.9f, 9.0f, 2.4f)) {
+            val sway = sin(t * 0.9f) * 2f * m
+            draw(cyl, trs(null, 5.6f, 0f, 9.0f, rz = sway * 0.3f, sx = 0.035f, sy = 1.7f, sz = 0.035f), mSilver)
+            draw(hatDome, trs(null, 5.6f, 1.55f, 9.0f, rz = sway, sx = 1.15f, sy = 0.32f, sz = 1.15f), mWhite)
+            draw(sphere, trs(null, 5.6f, 1.9f, 9.0f, sx = 0.06f, sy = 0.06f, sz = 0.06f), mStripe)
+            draw(cyl, trs(null, 5.6f, 0.012f, 9.2f, sx = 1.2f, sy = 0.001f, sz = 1.0f), mShadow)
+            for (lx in floatArrayOf(4.7f, 6.5f)) {
+                draw(box(0.3f, 0.05f, 0.75f, 0.05f), trs(null, lx, 0.28f, 9.3f), mWhite)
+                draw(box(0.28f, 0.03f, 0.55f, 0.03f), trs(null, lx, 0.34f, 9.45f), mTowel)
+                draw(box(0.3f, 0.05f, 0.3f, 0.05f), trs(null, lx, 0.52f, 8.55f, rx = -42f), mWhite)
+                for (dz in floatArrayOf(8.7f, 9.9f)) draw(cyl, trs(null, lx, 0f, dz, sx = 0.03f, sy = 0.25f, sz = 0.03f), mSilver)
+            }
+        }
+        for (s in HouseMap.stones) if (visible(s[0], 0f, s[1], s[2] * 1.4f)) {
+            draw(sphere, trs(null, s[0], -0.08f, s[1], ry = s[0] * 33f, sx = s[2] * 1.3f, sy = s[2] * 0.7f, sz = s[2]), mRock)
+        }
+        if (visible(2.6f, 0f, 10.4f, 0.6f)) {
+            for (k in 0 until 5) draw(sphere, trs(null, 2.6f, 0.01f, 10.4f, ry = k * 72f + 10f, sx = 0.05f, sy = 0.02f, sz = 0.22f), mStar)
+            draw(sphere, trs(null, 3.4f, 0.02f, 10.0f, sx = 0.09f, sy = 0.05f, sz = 0.07f), mPot)
+        }
+    }
+
+    /** Ilha ao fundo e nuvens de bolha que andam devagar. */
+    private fun horizon() {
+        if (visible(16f, 1f, -16f, 9f)) {
+            draw(sphere, trs(null, 16f, -0.6f, -16f, sx = 9f, sy = 2.6f, sz = 4.2f), mIsland)
+            draw(sphere, trs(null, 21f, -0.6f, -15f, sx = 5f, sy = 3.4f, sz = 3.2f), mIsland)
+            draw(cyl, trs(null, 17.5f, -0.6f, -15.6f, sx = 13.5f, sy = 0.2f, sz = 5.2f), mSand)
+        }
+        val m = motion
+        for (c in 0 until 4) {
+            val baseX = -30f + c * 20f
+            val x = ((baseX + t * 0.35f * m + 40f) % 80f) - 40f + 6f
+            val y = 10f + (c % 2) * 2.5f
+            val z = -26f - c * 3f
+            if (!visible(x, y, z, 5f)) continue
+            for (p in 0 until 5) {
+                val ox = (p - 2) * 1.3f; val s = if (p == 2) 2.0f else 1.3f
+                draw(sphere, trs(null, x + ox, y + (if (p == 2) 0.6f else 0f), z, sx = s, sy = s * 0.75f, sz = s * 0.8f), mCloud)
+            }
+        }
+    }
+
+    /** Gaivotas circulando acima da praia (asas batendo). */
+    private fun birds() {
+        val m = motion
+        for (b in 0 until 3) {
+            val a = t * 0.18f * (1f + b * 0.2f) * m + b * 2.1f
+            val x = 4.5f + cos(a) * (7f + b)
+            val z = 5.5f + sin(a) * (5f + b)
+            val y = 6.2f + b * 0.8f + sin(t * 0.7f + b) * 0.3f * m
+            if (!visible(x, y, z, 0.8f)) continue
+            val yaw = -Math.toDegrees(a.toDouble()).toFloat()
+            val flap = sin(t * 7f + b * 2f) * 28f * m
+            val g = trs(null, x, y, z, ry = yaw)
+            draw(sphere, trs(g, sx = 0.06f, sy = 0.06f, sz = 0.16f), mBird)
+            for (side in intArrayOf(-1, 1)) {
+                val w = trs(g, rz = side * (15f + flap))
+                draw(box(0.22f, 0.012f, 0.06f, 0.01f), trs(w, side * 0.22f, 0f, 0f), mBird)
+            }
+        }
+    }
+
+    // ---------- ala nova: banheiro (fundo) e quarto (frente) ----------
+
+    private fun wing() {
+        if (!visible(10.6f, 1.4f, 3f, 4.8f)) return
+        val m = motion
+        // piso: azulejo no banheiro, madeira clara no quarto
+        draw(box(2.45f, 0.22f, 1.5f, 0.06f), trs(null, 10.6f, -0.22f, 1.5f), mTile)
+        draw(box(2.45f, 0.22f, 1.5f, 0.06f), trs(null, 10.6f, -0.22f, 4.5f), mOak)
+        // paredes: fundo e lateral direita altas; meia-parede entre os cômodos (vê-se o banheiro)
+        draw(box(2.5f, 1.5f, 0.1f, 0.05f), trs(null, 10.6f, 1.5f, -0.1f), mWall)
+        draw(box(0.1f, 1.5f, 3.0f, 0.05f), trs(null, 13.1f, 1.5f, 3f), mWallSide)
+        draw(box(0.06f, 0.55f, 1.5f, 0.03f), trs(null, 8.12f, 0.55f, 1.5f), mWallSide)
+        for ((x0, x1) in listOf(8.1f to 9.0f, 10.0f to 13.05f)) {
+            draw(box((x1 - x0) / 2, 0.55f, 0.06f, 0.03f), trs(null, (x0 + x1) / 2, 0.55f, 3f), mWallSide)
+            draw(box((x1 - x0) / 2 + 0.01f, 0.02f, 0.08f, 0.02f), trs(null, (x0 + x1) / 2, 1.11f, 3f), mWhite)
+        }
+        // azulejo aqua até meia altura no banheiro e janela com vista para o mar
+        draw(box(2.45f, 0.6f, 0.02f, 0.01f), trs(null, 10.6f, 0.6f, 0.01f), mTileAqua)
+        draw(box(0.02f, 0.6f, 1.45f, 0.01f), trs(null, 13.0f, 0.6f, 1.5f), mTileAqua)
+        draw(box(0.62f, 0.5f, 0.02f, 0.02f), trs(null, 9.9f, 2.05f, 0.01f), mWhite)
+        draw(box(0.55f, 0.43f, 0.02f, 0.02f), trs(null, 9.9f, 2.05f, 0.03f), mWindow)
+        bathroom(m)
+        bedroom(m)
+    }
+
+    private fun bathroom(m: Float) {
+        // banheira: casco branco, borda, água com o shader de água e torneira cromada
+        draw(box(1.02f, 0.28f, 0.43f, 0.16f), trs(null, 10f, 0.28f, 0.55f), mWhite)
+        draw(box(0.92f, 0.02f, 0.34f, 0.02f), trs(null, 10f, 0.47f, 0.55f), mBathWater)
+        draw(cyl, trs(null, 10f, 0.56f, 0.12f, sx = 0.03f, sy = 0.16f, sz = 0.03f), mSilver)
+        draw(cyl, trs(null, 10f, 0.71f, 0.12f, rx = 90f, sx = 0.025f, sy = 0.14f, sz = 0.025f), mSilver)
+        val bathing = sim.residents.any { it.activity == HouseActivity.Bath }
+        // espuma: bolhas que crescem e somem (mais quando alguém está na banheira)
+        val n = if (bathing) 9 else 3
+        for (i in 0 until n) {
+            val ph = (t * 0.35f * m + i * 0.37f) % 1f
+            val s = (0.05f + 0.07f * sin(ph * PI.toFloat())) * if (bathing) 1.3f else 0.8f
+            draw(sphere, trs(null, 9.25f + (i % 5) * 0.37f, 0.5f + ph * (if (bathing) 0.35f else 0.08f), 0.4f + (i % 3) * 0.14f,
+                sx = s, sy = s, sz = s), mBubble)
+        }
+        // vaso sanitário: base, bacia, caixa e tampa
+        draw(cyl, trs(null, 12.55f, 0f, 0.55f, sx = 0.14f, sy = 0.25f, sz = 0.18f), mWhite)
+        draw(sphere, trs(null, 12.55f, 0.34f, 0.6f, sx = 0.2f, sy = 0.1f, sz = 0.25f), mWhite)
+        draw(box(0.2f, 0.06f, 0.24f, 0.05f), trs(null, 12.55f, 0.43f, 0.6f), mWhite)
+        draw(box(0.22f, 0.22f, 0.09f, 0.05f), trs(null, 12.55f, 0.62f, 0.2f), mWhite)
+        draw(box(0.05f, 0.015f, 0.02f, 0.01f), trs(null, 12.66f, 0.86f, 0.2f), mSilver)
+        // pia: bancada de mármore, cuba, torneira, espelho com moldura de luz e toalha
+        draw(box(0.22f, 0.4f, 0.4f, 0.05f), trs(null, 12.78f, 0.4f, 1.6f), mOak)
+        draw(box(0.25f, 0.03f, 0.42f, 0.02f), trs(null, 12.76f, 0.83f, 1.6f), mMarble)
+        draw(sphere, trs(null, 12.74f, 0.86f, 1.6f, sx = 0.14f, sy = 0.04f, sz = 0.18f), mWhite)
+        draw(cyl, trs(null, 12.95f, 0.86f, 1.6f, sx = 0.015f, sy = 0.14f, sz = 0.015f), mSilver)
+        draw(cyl, trs(null, 12.95f, 1.0f, 1.6f, rz = 90f, sx = 0.012f, sy = 0.1f, sz = 0.012f), mSilver)
+        draw(box(0.015f, 0.34f, 0.3f, 0.02f), trs(null, 13.03f, 1.48f, 1.6f), mMirror)
+        draw(box(0.02f, 0.37f, 0.33f, 0.02f), trs(null, 13.04f, 1.48f, 1.6f), mGlow)
+        draw(cyl, trs(null, 12.98f, 1.05f, 2.25f, rx = 90f, sx = 0.012f, sy = 0.4f, sz = 0.012f), mSilver)
+        draw(box(0.02f, 0.2f, 0.18f, 0.01f), trs(null, 12.97f, 0.88f, 2.45f, rx = sin(t * 0.8f) * 2f * m), mTowel)
+        // tapete de banho e planta
+        draw(box(0.4f, 0.01f, 0.25f, 0.01f), trs(null, 10f, 0.012f, 1.35f), mTowel)
+        draw(cyl, trs(null, 8.5f, 0f, 2.6f, sx = 0.16f, sy = 0.3f, sz = 0.16f), mPot)
+        for (i in 0 until 6) draw(sphere, trs(null, 8.5f, 0.32f, 2.6f, ry = i * 60f, rx = 30f + sin(t * 1.2f + i) * 4f * m,
+            sx = 0.07f, sy = 0.26f, sz = 0.025f), mLeaf)
+    }
+
+    private fun bedroom(m: Float) {
+        // cama de casal: estrado de madeira, colchão, edredom, travesseiros e cabeceira estofada
+        val bx = 11.8f; val bz = 4.5f
+        draw(box(1.15f, 0.12f, 0.92f, 0.06f), trs(null, bx, 0.14f, bz), mOak)
+        for (dx in floatArrayOf(-1.05f, 1.05f)) for (dz in floatArrayOf(-0.82f, 0.82f))
+            draw(cyl, trs(null, bx + dx, 0f, bz + dz, sx = 0.04f, sy = 0.08f, sz = 0.04f), mWoodDark)
+        draw(box(1.08f, 0.12f, 0.86f, 0.1f), trs(null, bx, 0.36f, bz), mLinen)
+        val breathe = if (sim.residents.any { it.activity == HouseActivity.Rest }) 0.01f * sin(t * 1.6f) * m else 0f
+        draw(box(0.8f, 0.06f + breathe, 0.9f, 0.06f), trs(null, bx - 0.3f, 0.5f, bz), mDuvet)
+        draw(box(0.1f, 0.07f, 0.9f, 0.05f), trs(null, bx + 0.48f, 0.5f, bz, rz = -20f), mDuvet)
+        for (dz in floatArrayOf(-0.4f, 0.4f)) draw(box(0.16f, 0.07f, 0.32f, 0.07f), trs(null, bx + 0.85f, 0.55f, bz + dz, rz = 18f), mLinen)
+        draw(box(0.08f, 0.45f, 0.95f, 0.08f), trs(null, bx + 1.2f, 0.75f, bz), mHeadboard)
+        for (k in 0 until 6) draw(sphere, trs(null, bx + 1.13f, 0.6f + (k / 3) * 0.3f, bz - 0.6f + (k % 3) * 0.6f,
+            sx = 0.025f, sy = 0.025f, sz = 0.025f), mCushion)
+        // criados-mudos com abajures que respiram
+        for (dz in floatArrayOf(-1.25f, 1.25f)) {
+            val nz = bz + dz
+            draw(box(0.2f, 0.25f, 0.2f, 0.05f), trs(null, bx + 1.0f, 0.25f, nz), mOak)
+            draw(box(0.15f, 0.012f, 0.01f, 0.006f), trs(null, bx + 0.8f, 0.33f, nz), mSilver)
+            draw(cyl, trs(null, bx + 1.0f, 0.5f, nz, sx = 0.02f, sy = 0.2f, sz = 0.02f), mSilver)
+            val glow = 0.95f + 0.05f * sin(t * 1.1f + dz) * m
+            draw(sphere, trs(null, bx + 1.0f, 0.78f, nz, sx = 0.12f * glow, sy = 0.1f * glow, sz = 0.12f * glow), mGlow)
+        }
+        // guarda-roupa de duas portas com puxadores, tapete e quadro
+        draw(box(0.3f, 1.05f, 1.05f, 0.05f), trs(null, 8.5f, 1.05f, 4.5f), mOak)
+        draw(box(0.005f, 1.0f, 0.005f, 0.003f), trs(null, 8.81f, 1.05f, 4.5f), mWoodDark)
+        for (dz in floatArrayOf(-0.12f, 0.12f)) draw(box(0.02f, 0.12f, 0.015f, 0.01f), trs(null, 8.82f, 1.1f, 4.5f + dz), mSilver)
+        draw(cyl, trs(null, 10.2f, 0.006f, 4.5f, sx = 0.9f, sy = 0.004f, sz = 0.75f), mRug)
+        draw(box(0.02f, 0.3f, 0.45f, 0.02f), trs(null, 13.04f, 1.75f, 4.5f), mWhite)
+        draw(box(0.02f, 0.26f, 0.41f, 0.01f), trs(null, 13.03f, 1.75f, 4.5f), mSea)
     }
 
     private fun rug() {
@@ -659,6 +1139,9 @@ class HouseRenderer(
         draw(box(0.48f, 0.33f, 0.13f, 0.12f), trs(g, 0f, 0.33f, 1.1f), mSofa)
         draw(box(0.07f, 0.2f, 0.22f, 0.07f), trs(g, 0.18f, 0.72f, -0.62f, rz = 12f), mWhite)
         draw(box(0.07f, 0.2f, 0.22f, 0.07f), trs(g, 0.18f, 0.72f, 0.6f, rz = 12f, ry = 8f), mWhite)
+        draw(box(0.06f, 0.16f, 0.16f, 0.06f), trs(g, 0.2f, 0.72f, 0f, rz = 10f, ry = -6f), mCushion)
+        for (dx in floatArrayOf(-0.38f, 0.38f)) for (dz in floatArrayOf(-1.12f, 1.12f))
+            draw(cyl, trs(g, dx, -0.0f, dz, sx = 0.04f, sy = 0.08f, sz = 0.04f), mOak)
     }
 
     private fun coffeeTable() {
