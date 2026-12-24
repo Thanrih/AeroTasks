@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,9 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -112,7 +116,9 @@ fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
         }
     }
     if (newGroup) {
-        GroupDialog(onDismiss = { newGroup = false }) { name -> store.createGroup(name); newGroup = false }
+        GroupDialog(store.loosePending, store.selected.map { it.id }, onDismiss = { newGroup = false }) { name, ids ->
+            store.createGroup(name, ids); newGroup = false
+        }
     }
     if (confirmFinish) {
         val count = store.inCart.size
@@ -144,6 +150,8 @@ private fun FullList(
     val entries = store.entries
     val pending = store.pending.size
     val cart = store.inCart
+    val selected = store.selected.mapTo(HashSet()) { it.id }
+    BackHandler(enabled = selected.isNotEmpty()) { store.clearSelection() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "header") { Header(store, pending, onNewGroup) }
         item(key = "sort") { SortBar(store, Modifier.padding(top = 6.dp, bottom = 6.dp)) }
@@ -155,8 +163,10 @@ private fun FullList(
             item(key = "h-pending") { Section("Para comprar", pending) }
             items(entries, key = { if (it is ShopEntry.Group) "g-${it.row.id}" else (it as ShopEntry.Item).row.id }) { e ->
                 when (e) {
+                    // segurar marca o item para agrupar; com algo marcado, um toque basta
                     is ShopEntry.Item -> ItemCard(store, e.row, onToggle = { store.pick(e.row, store.lastPrice(e.row.name)) }, onPrice = null,
-                        modifier = Modifier.animateItem())
+                        modifier = Modifier.animateItem(), selected = e.row.id in selected, selecting = selected.isNotEmpty(),
+                        onSelect = if (e.row.groupId == null) ({ store.toggleSelected(e.row) }) else null)
                     is ShopEntry.Group -> GroupCard(e, onClick = { store.open(e.row) }, Modifier.animateItem())
                 }
             }
@@ -251,18 +261,20 @@ private fun GroupItems(store: ShoppingStore, group: ShopEntry.Group, contentPadd
 }
 
 @Composable
-private fun NewGroupButton(onClick: () -> Unit) {
+private fun NewGroupButton(label: String, highlight: Boolean, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val press = rememberPress(source)
     Row(
         Modifier.height(48.dp)
             .clayClick(source, press, scaleDepth = 0.05f, onClick = onClick)
-            .clay(ClayStyle.Soft, RoundedCornerShape(percent = 50), CasinhaColors.SurfaceCard, press = { press.value })
+            .clay(if (highlight) ClayStyle.Primary else ClayStyle.Soft, RoundedCornerShape(percent = 50),
+                if (highlight) CasinhaColors.PrimaryBase else CasinhaColors.SurfaceCard, press = { press.value })
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Glyph(CasinhaIcons.Basket, CasinhaColors.PrimaryDeep, 18.dp)
-        Txt("Novo grupo", CasinhaType.Body, CasinhaColors.PrimaryDeep)
+        val ink = if (highlight) CasinhaColors.OnPrimary else CasinhaColors.PrimaryDeep
+        Glyph(CasinhaIcons.Basket, ink, 18.dp)
+        Txt(label, CasinhaType.Body, ink)
     }
 }
 
@@ -311,9 +323,12 @@ private fun GroupCard(g: ShopEntry.Group, onClick: () -> Unit, modifier: Modifie
 }
 
 @Composable
-private fun GroupDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+private fun GroupDialog(loose: List<ShoppingItemRow>, preselected: List<String>, onDismiss: () -> Unit, onCreate: (String, Set<String>) -> Unit) {
     var name by remember { mutableStateOf("") }
-    fun create() { if (name.isNotBlank()) onCreate(name) }
+    var chosen by remember { mutableStateOf(preselected.toSet()) }
+    // os já marcados vêm primeiro; a ordem não muda enquanto a pessoa escolhe
+    val options = loose.sortedByDescending { it.id in preselected }
+    fun create() { if (name.isNotBlank()) onCreate(name, options.map { it.id }.filterTo(HashSet()) { it in chosen }) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CasinhaColors.SurfaceCard,
@@ -338,6 +353,26 @@ private fun GroupDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
                 }
                 Txt("Ele abre em seguida para você adicionar os itens. Some da lista quando tudo for comprado.",
                     CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(start = 12.dp, top = 8.dp))
+                if (options.isNotEmpty()) {
+                    val n = options.count { it.id in chosen }
+                    Txt(if (n == 0) "Trazer da lista" else "Trazer da lista · $n", CasinhaType.Heading, CasinhaColors.TextStrong,
+                        Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() })
+                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                        options.forEach { row ->
+                            val on = row.id in chosen
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+                                    .toggleable(on, role = Role.Checkbox) { chosen = if (on) chosen - row.id else chosen + row.id }
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                SelectMark(on)
+                                Txt(row.name, CasinhaType.Body, CasinhaColors.TextStrong, Modifier.weight(1f), maxLines = 1)
+                                row.quantityLabel?.let { Txt(it, CasinhaType.Label, CasinhaColors.PrimaryDeep) }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -347,6 +382,16 @@ private fun GroupDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
         },
         dismissButton = { TextButton(onDismiss) { Txt("Cancelar", CasinhaType.Body, CasinhaColors.TextMuted) } },
     )
+}
+
+/** Quadradinho de escolha: diferente do círculo, que põe no carrinho. */
+@Composable
+private fun SelectMark(on: Boolean) {
+    Box(
+        Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(if (on) CasinhaColors.PrimaryDeep else Color.White)
+            .border(2.dp, if (on) CasinhaColors.PrimaryDeep else CasinhaColors.PrimarySoft, RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) { if (on) Glyph(CasinhaIcons.Check, Color.White, 14.dp) }
 }
 
 @Composable
@@ -377,7 +422,8 @@ private fun Header(store: ShoppingStore, count: Int, onNewGroup: () -> Unit) {
         }
         Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Txt(sub, CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.weight(1f))
-            NewGroupButton(onNewGroup)
+            val n = store.selected.size
+            NewGroupButton(if (n == 0) "Novo grupo" else "Agrupar $n", highlight = n > 0, onNewGroup)
         }
         store.done?.let {
             LaunchedEffect(it) { delay(3_500); store.done = null }
@@ -438,12 +484,18 @@ private fun Section(title: String, count: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () -> Unit, onPrice: (() -> Unit)?, modifier: Modifier = Modifier, groupName: String? = null) {
+private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () -> Unit, onPrice: (() -> Unit)?, modifier: Modifier = Modifier, groupName: String? = null,
+    selected: Boolean = false, selecting: Boolean = false, onSelect: (() -> Unit)? = null) {
     val checked = row.inCart
     Row(
         modifier.fillMaxWidth().heightIn(min = 72.dp)
             .clay(if (checked) ClayStyle.Pressed else ClayStyle.Card, RoundedCornerShape(24.dp),
                 if (checked) CasinhaColors.SurfaceSunken else CasinhaColors.SurfaceCard)
+            .border(2.dp, if (selected) CasinhaColors.PrimaryDeep else Color.Transparent, RoundedCornerShape(24.dp))
+            .then(if (onSelect == null) Modifier else Modifier.clip(RoundedCornerShape(24.dp)).combinedClickable(
+                onLongClickLabel = "Marcar para agrupar", onLongClick = onSelect,
+                onClickLabel = if (selecting) "Marcar para agrupar" else null, onClick = { if (selecting) onSelect() },
+            ).semantics { this.selected = selected })
             .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

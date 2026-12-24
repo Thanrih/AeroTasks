@@ -52,6 +52,18 @@ class ShoppingSortTest {
             s.entries.map { it.name.replaceFirstChar { c -> c.uppercase() } })
     }
 
+    @Test fun onlyLoosePendingItemsCanBeSelected() {
+        val s = ShoppingStore(CoroutineScope(Dispatchers.Unconfined))
+        s.items.addAll(listOf(rows[0], rows[1], rows[2].copy(groupId = "g"), rows[3].copy(status = "in_cart")))
+        assertEquals(listOf("2", "1"), s.loosePending.map { it.id })
+        s.toggleSelected(rows[0])
+        s.toggleSelected(rows[1])
+        s.toggleSelected(rows[1])
+        assertEquals(listOf("1"), s.selected.map { it.id })
+        s.items[0] = rows[0].copy(status = "in_cart") // alguém pegou antes de agrupar
+        assertEquals(emptyList<String>(), s.selected.map { it.id })
+    }
+
     @Test fun cleansGroupNames() {
         assertEquals("Lasanha de domingo", ShoppingStore.cleanGroupName("  lasanha   de domingo "))
         assertEquals(null, ShoppingStore.cleanGroupName("   "))

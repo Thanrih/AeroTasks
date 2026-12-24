@@ -95,6 +95,14 @@ class ShoppingStore(private val scope: CoroutineScope) {
     val items = mutableStateListOf<ShoppingItemRow>()
     val groups = mutableStateListOf<ShoppingGroupRow>()
 
+    /** Itens soltos marcados na lista para virar grupo. */
+    private val selectedIds = mutableStateListOf<String>()
+    /** Só o que ainda dá para agrupar: some daqui o que foi pego, apagado ou agrupado por alguém. */
+    val selected: List<ShoppingItemRow> get() = loosePending.filter { it.id in selectedIds }
+    val loosePending: List<ShoppingItemRow> get() = pending.filter { it.groupId == null }
+    fun toggleSelected(item: ShoppingItemRow) { if (!selectedIds.remove(item.id)) selectedIds.add(item.id) }
+    fun clearSelection() = selectedIds.clear()
+
     private var openGroupId by mutableStateOf<String?>(null)
     /** Grupo aberto na tela: o que for adicionado entra nele. Some sozinho se alguém o desfizer. */
     val openGroup: ShoppingGroupRow? get() = openGroupId?.let { id -> groups.firstOrNull { it.id == id } }
@@ -169,12 +177,13 @@ class ShoppingStore(private val scope: CoroutineScope) {
     fun stop() {
         channel?.let { ch -> scope.launch { runCatching { Supa.client.realtime.removeChannel(ch) } } }
         listen?.cancel()
-        channel = null; live = false; house = null; items.clear(); groups.clear(); closeGroup()
+        channel = null; live = false; house = null; items.clear(); groups.clear(); clearSelection(); closeGroup()
         phase = ShopPhase.Starting
     }
 
     private suspend fun open(h: HouseRow) {
         house = h
+        clearSelection()
         closeGroup()
         loadMembers(h.id)
         loadGroups(h.id)
@@ -302,8 +311,8 @@ class ShoppingStore(private val scope: CoroutineScope) {
 
     // ---------- ações ----------
 
-    /** Cria o grupo e já abre, para adicionar os itens dele. */
-    fun createGroup(raw: String) {
+    /** Cria o grupo, leva para ele os itens soltos escolhidos e já abre. */
+    fun createGroup(raw: String, itemIds: Set<String> = emptySet()) {
         val h = house ?: return
         val name = cleanGroupName(raw) ?: return
         scope.launch {
@@ -311,8 +320,22 @@ class ShoppingStore(private val scope: CoroutineScope) {
                 Supa.client.from("shopping_groups").insert(
                     buildJsonObject { put("house_id", h.id); put("name", name) },
                 ) { select() }.decodeSingle<ShoppingGroupRow>()
-            }.onSuccess { upsert(it); open(it) }.onFailure { notice = friendly(it) }
+            }.onSuccess { group ->
+                upsert(group)
+                open(group)
+                clearSelection()
+                if (itemIds.isNotEmpty()) moveInto(group, itemIds)
+            }.onFailure { notice = friendly(it) }
         }
+    }
+
+    private suspend fun moveInto(group: ShoppingGroupRow, ids: Set<String>) {
+        runCatching {
+            Supa.client.from("shopping_items").update(buildJsonObject { put("group_id", group.id) }) {
+                select()
+                filter { isIn("id", ids.toList()) }
+            }.decodeList<ShoppingItemRow>()
+        }.onSuccess { rows -> rows.forEach { upsert(it) } }.onFailure { notice = friendly(it) }
     }
 
     /** Desfaz o grupo: os itens continuam na lista, soltos. */
