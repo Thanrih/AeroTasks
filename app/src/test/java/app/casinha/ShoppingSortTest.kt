@@ -64,6 +64,24 @@ class ShoppingSortTest {
         assertEquals(emptyList<String>(), s.selected.map { it.id })
     }
 
+    @Test fun totalsPerGroupAddUpToTheWholePurchase() {
+        val s = ShoppingStore(CoroutineScope(Dispatchers.Unconfined))
+        val bolo = ShoppingGroupRow("g", "h", "Bolo", createdAt = "1")
+        val vazio = ShoppingGroupRow("v", "h", "Vazio", createdAt = "2")
+        s.items.add(rows[2].copy(status = "in_cart", priceCents = 500))
+        assertEquals("sem grupos não há o que dividir", emptyList<Pair<String?, Int?>>(), s.cartByGroup)
+        s.groups.addAll(listOf(bolo, vazio))
+        s.items.add(rows[0].copy(groupId = "g", status = "in_cart"))
+        assertEquals(null, s.entry(bolo).cents)
+        s.items.addAll(listOf(
+            rows[1].copy(groupId = "g", status = "in_cart", priceCents = 1290),
+            rows[3].copy(groupId = "g", status = "in_cart", priceCents = 10),
+        ))
+        assertEquals(1300, s.entry(bolo).cents)
+        assertEquals(listOf("Bolo" to 1300, null to 500), s.cartByGroup)
+        assertEquals(1800, s.totalCents)
+    }
+
     @Test fun cleansGroupNames() {
         assertEquals("Lasanha de domingo", ShoppingStore.cleanGroupName("  lasanha   de domingo "))
         assertEquals(null, ShoppingStore.cleanGroupName("   "))

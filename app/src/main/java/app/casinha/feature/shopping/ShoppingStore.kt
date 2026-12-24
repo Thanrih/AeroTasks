@@ -54,8 +54,13 @@ sealed interface ShopEntry {
         val total: Int get() = items.size
         val picked: Int get() = items.count { it.inCart }
         val complete: Boolean get() = total > 0 && picked == total
+        /** Soma do que já tem valor; nulo enquanto nenhum item do grupo tiver. */
+        val cents: Int? get() = items.pricedTotal()
     }
 }
+
+/** Soma dos itens com valor; nulo se nenhum tem (diferente de "custou R$ 0,00"). */
+fun List<ShoppingItemRow>.pricedTotal(): Int? = mapNotNull { it.priceCents }.takeIf { it.isNotEmpty() }?.sum()
 
 sealed interface ShopPhase {
     data object Starting : ShopPhase
@@ -147,6 +152,18 @@ class ShoppingStore(private val scope: CoroutineScope) {
         // item de um grupo que ainda não chegou aparece solto, para nunca sumir da lista
         val loose = items.filter { !it.inCart && it.groupId !in known }.map { ShopEntry.Item(it) }
         return sorted<ShopEntry>(loose + groups.map(::entry), { it.name }, { it.createdAt })
+    }
+
+    /** Quanto cada grupo soma no carrinho, e por último os itens soltos (nome nulo). Vazio sem grupos. */
+    val cartByGroup: List<Pair<String?, Int?>> get() {
+        val cart = inCart
+        val parts = groups.sortedBy { it.createdAt }.mapNotNull { g ->
+            cart.filter { it.groupId == g.id }.takeIf { it.isNotEmpty() }?.let { g.name to it.pricedTotal() }
+        }
+        if (parts.isEmpty()) return emptyList()
+        val known = groups.mapTo(HashSet()) { it.id }
+        val loose = cart.filter { it.groupId !in known }
+        return if (loose.isEmpty()) parts else parts + (null to loose.pricedTotal())
     }
 
     val totalCents: Int get() = inCart.sumOf { it.priceCents ?: 0 }

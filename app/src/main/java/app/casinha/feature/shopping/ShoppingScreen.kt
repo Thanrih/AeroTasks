@@ -154,6 +154,9 @@ private fun FullList(
     BackHandler(enabled = selected.isNotEmpty()) { store.clearSelection() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "header") { Header(store, pending, onNewGroup) }
+        cart.pricedTotal()?.let { cents ->
+            item(key = "top-total") { TotalBar("Total da compra", cents, cart, Modifier.padding(top = 6.dp).animateItem()) }
+        }
         item(key = "sort") { SortBar(store, Modifier.padding(top = 6.dp, bottom = 6.dp)) }
         store.notice?.let { msg -> item(key = "notice") { Notice(msg) } }
         if (entries.isEmpty() && cart.isEmpty()) {
@@ -186,10 +189,12 @@ private fun FullList(
                         Txt("Total no carrinho", CasinhaType.Body, CasinhaColors.TextMuted, Modifier.weight(1f))
                         Txt(formatBrl(store.totalCents), CasinhaType.Title, CasinhaColors.TextStrong)
                     }
-                    val semValor = cart.count { it.priceCents == null }
-                    if (semValor > 0) {
-                        Txt(if (semValor == 1) "1 item sem valor" else "$semValor itens sem valor",
-                            CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp))
+                    unpriced(cart)?.let { Txt(it, CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp)) }
+                    store.cartByGroup.forEach { (name, cents) ->
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Txt(name ?: "Itens soltos", CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.weight(1f), maxLines = 1)
+                            Txt(cents?.let(::formatBrl) ?: "sem valor", CasinhaType.Body, if (cents == null) CasinhaColors.TextMuted else CasinhaColors.TextStrong)
+                        }
                     }
                     PrimaryButton("Finalizar compra", onFinish, Modifier.padding(top = 12.dp), icon = CasinhaIcons.Check)
                 }
@@ -221,6 +226,7 @@ private fun GroupItems(store: ShoppingStore, group: ShopEntry.Group, contentPadd
                 }
                 Txt(pickedLabel(group), CasinhaType.BodyRegular, if (group.complete) CasinhaColors.MintInk else CasinhaColors.TextMuted, Modifier.padding(top = 12.dp, bottom = 6.dp))
                 GroupProgress(group)
+                group.cents?.let { TotalBar("Total do grupo", it, cart, Modifier.padding(top = 14.dp)) }
             }
         }
         store.notice?.let { msg -> item(key = "notice") { Notice(msg) } }
@@ -284,6 +290,28 @@ private fun pickedLabel(g: ShopEntry.Group): String = when {
     else -> "${g.picked} de ${g.total} ${if (g.picked == 1) "pego" else "pegos"}"
 }
 
+/** "2 itens sem valor", ou nulo se todos têm. */
+private fun unpriced(cart: List<ShoppingItemRow>): String? = when (val n = cart.count { it.priceCents == null }) {
+    0 -> null
+    1 -> "1 item sem valor"
+    else -> "$n itens sem valor"
+}
+
+/** Total no alto da tela, sempre à vista enquanto os valores entram. */
+@Composable
+private fun TotalBar(label: String, cents: Int, cart: List<ShoppingItemRow>, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().clay(ClayStyle.Soft, RoundedCornerShape(20.dp), CasinhaColors.SurfaceCard).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Txt(label, CasinhaType.Body, CasinhaColors.TextMuted)
+            unpriced(cart)?.let { Txt(it, CasinhaType.Caption, CasinhaColors.TextMuted) }
+        }
+        Txt(formatBrl(cents), CasinhaType.Title, CasinhaColors.TextStrong)
+    }
+}
+
 @Composable
 private fun GroupProgress(g: ShopEntry.Group) {
     val done by animateFloatAsState(if (g.total == 0) 0f else g.picked / g.total.toFloat(), tween(260), label = "group")
@@ -314,8 +342,13 @@ private fun GroupCard(g: ShopEntry.Group, onClick: () -> Unit, modifier: Modifie
                 Txt(pickedLabel(g), CasinhaType.Caption, if (g.total == 0) CasinhaColors.TextMuted else ink, maxLines = 1)
             }
             val missing = g.items.filter { !it.inCart }
-            if (missing.isNotEmpty()) {
-                Txt("Falta ${missing.joinToString(", ") { it.name }}", CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp), maxLines = 1)
+            val cents = g.cents
+            if (missing.isNotEmpty() || cents != null) {
+                Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Txt(if (missing.isEmpty()) "Total do grupo" else "Falta ${missing.joinToString(", ") { it.name }}",
+                        CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.weight(1f), maxLines = 1)
+                    if (cents != null) Txt(formatBrl(cents), CasinhaType.Body, CasinhaColors.TextStrong, maxLines = 1)
+                }
             }
             Box(Modifier.padding(top = 8.dp)) { GroupProgress(g) }
         }
