@@ -116,6 +116,8 @@ class ShoppingStore(private val scope: CoroutineScope) {
     val openGroup: ShoppingGroupRow? get() = openGroupId?.let { id -> groups.firstOrNull { it.id == id } }
     fun open(group: ShoppingGroupRow) { openGroupId = group.id }
     fun closeGroup() { openGroupId = null }
+    /** Compras já finalizadas, por dia, mês e ano. */
+    val history = PurchaseHistory(scope) { house?.id }
     val members = mutableStateListOf<Member>()
     private val lastPrices = mutableStateMapOf<String, Int>()
 
@@ -197,7 +199,7 @@ class ShoppingStore(private val scope: CoroutineScope) {
     fun stop() {
         channel?.let { ch -> scope.launch { runCatching { Supa.client.realtime.removeChannel(ch) } } }
         listen?.cancel()
-        channel = null; live = false; house = null; items.clear(); groups.clear(); clearSelection(); closeGroup()
+        channel = null; live = false; house = null; items.clear(); groups.clear(); clearSelection(); closeGroup(); history.reset()
         phase = ShopPhase.Starting
     }
 
@@ -205,6 +207,7 @@ class ShoppingStore(private val scope: CoroutineScope) {
         house = h
         clearSelection()
         closeGroup()
+        history.reset()
         loadMembers(h.id)
         loadGroups(h.id)
         loadItems(h.id)
@@ -302,6 +305,7 @@ class ShoppingStore(private val scope: CoroutineScope) {
                                 // item finalizado: sai da lista atual e o "último preço" muda
                                 items.removeAll { it.id == row.id }
                                 row.priceCents?.let { lastPrices[nameKey(row.name)] = it }
+                                history.onFinalized(row.purchaseId)
                             } else {
                                 upsert(row)
                             }

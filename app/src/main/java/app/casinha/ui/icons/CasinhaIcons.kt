@@ -47,6 +47,7 @@ object CasinhaIcons {
     val Collapse = lucide("minimize-2", "M4 14h6v6", "M20 10h-6V4", "M14 10l7-7", "M3 21l7-7")
     val User = lucide("user", "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", circle(12f, 7f, 4f))
     val Bell = lucide("bell", "M10.268 21a2 2 0 0 0 3.464 0", "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326")
+    val History = lucide("history", "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5", "M12 7v5l4 2")
     val ChevronDown = lucide("chevron-down", "m6 9 6 6 6-6")
     val Hand = lucide(
         "hand",
