@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.dp
 import app.casinha.data.auth.AuthError
 import app.casinha.data.auth.AuthRepository
 import app.casinha.data.update.UpdateChecker
+import app.casinha.data.notify.Notifier
+import android.content.Intent
+import android.provider.Settings
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.platform.LocalContext
 import app.casinha.data.house.HouseError
 import app.casinha.data.house.HouseRepository
@@ -143,8 +147,18 @@ fun ProfileScreen(
                 .clay(ClayStyle.Card, RoundedCornerShape(28.dp), CasinhaColors.SurfaceCard)
                 .padding(8.dp),
         ) {
+            val context = LocalContext.current
+            var notifying by remember { mutableStateOf(Notifier.enabled(context)) }
+            // volta dos ajustes do Android: mostra o estado novo
+            LifecycleResumeEffect(Unit) { notifying = Notifier.enabled(context); onPauseOrDispose {} }
+            OptionRow(CasinhaIcons.Bell, "Notificações", if (notifying) "Ligadas para tarefas e compras" else "Desligadas · toque para ligar") {
+                Notifier.createChannels(context)
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
+            }
+            Divider()
             if (updates != null) {
-                val context = LocalContext.current
                 val sub = when {
                     updates.checking -> "Procurando…"
                     updates.available != null -> "Versão ${updates.available!!.version} disponível · toque para baixar"

@@ -92,6 +92,9 @@ class ShoppingStore(private val scope: CoroutineScope) {
     /** Aviso bom (compra registrada). */
     var done by mutableStateOf<String?>(null)
 
+    /** Outra pessoa adicionou um item ou grupo (chegou ao vivo). */
+    var onOthersAdded: () -> Unit = {}
+
     val items = mutableStateListOf<ShoppingItemRow>()
     val groups = mutableStateListOf<ShoppingGroupRow>()
 
@@ -255,7 +258,13 @@ class ShoppingStore(private val scope: CoroutineScope) {
             table = "shopping_groups"
         }
         listen = scope.launch {
-            launch { groupChanges.collect { action -> upsert(action.decodeRecord<ShoppingGroupRow>()) } }
+            launch {
+                groupChanges.collect { action ->
+                    val row = action.decodeRecord<ShoppingGroupRow>()
+                    upsert(row)
+                    if (row.createdBy != myId) onOthersAdded()
+                }
+            }
             launch {
                 groupDeletes.collect { action ->
                     val id = action.oldRecord["id"]?.jsonPrimitive?.content ?: return@collect
@@ -265,7 +274,11 @@ class ShoppingStore(private val scope: CoroutineScope) {
             launch {
                 changes.collect { action ->
                     when (action) {
-                        is PostgresAction.Insert -> upsert(action.decodeRecord<ShoppingItemRow>())
+                        is PostgresAction.Insert -> {
+                            val row = action.decodeRecord<ShoppingItemRow>()
+                            upsert(row)
+                            if (row.addedBy != myId) onOthersAdded()
+                        }
                         is PostgresAction.Update -> {
                             val row = action.decodeRecord<ShoppingItemRow>()
                             if (row.purchaseId != null) {

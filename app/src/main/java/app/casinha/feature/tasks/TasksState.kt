@@ -80,6 +80,9 @@ class TasksState(private val scope: CoroutineScope) {
     /** Os moradores reais (vêm do HouseRepository). */
     var members by mutableStateOf<List<Member>>(emptyList())
 
+    /** Outra pessoa criou uma tarefa (chegou ao vivo). */
+    var onOthersAdded: () -> Unit = {}
+
     private val rows = mutableStateListOf<TaskRow>()
     /** Pegou agora (mostra "Você pegou · agora" até sair da tela). */
     private val claimedNow = mutableStateListOf<String>()
@@ -219,7 +222,11 @@ class TasksState(private val scope: CoroutineScope) {
             launch {
                 changes.collect { action ->
                     when (action) {
-                        is PostgresAction.Insert -> upsert(action.decodeRecord())
+                        is PostgresAction.Insert -> {
+                            val row = action.decodeRecord<TaskRow>()
+                            upsert(row)
+                            if (row.createdBy != meId) onOthersAdded()
+                        }
                         is PostgresAction.Update -> {
                             upsert(action.decodeRecord())
                             runCatching { countWeek() }

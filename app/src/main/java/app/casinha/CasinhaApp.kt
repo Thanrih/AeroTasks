@@ -54,6 +54,8 @@ import app.casinha.feature.tasks.TasksScreen
 import app.casinha.feature.tasks.TasksState
 import app.casinha.feature.intro.IntroSplash
 import app.casinha.data.update.UpdateChecker
+import app.casinha.data.notify.AskNotificationPermission
+import app.casinha.data.notify.NewsWorker
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,7 +84,7 @@ import app.casinha.ui.theme.CasinhaColors
  * sem casa, a pessoa volta ao primeiro acesso para criar uma ou entrar por código.
  */
 @Composable
-fun CasinhaApp() {
+fun CasinhaApp(requestedTab: AppTab? = null, onTabOpened: () -> Unit = {}) {
     val context = LocalContext.current.applicationContext
     val auth = remember(context) { AuthRepository(context) }
     LaunchedEffect(auth) { auth.restore() }
@@ -94,6 +96,10 @@ fun CasinhaApp() {
         // já tem casa (outro aparelho, reinstalou): não pergunta de novo; sem casa: refaz
         if (houses.house != null && !auth.onboarded) auth.finishOnboarding(auth.session?.name.orEmpty())
         if (houses.house == null && auth.onboarded) auth.requireOnboarding()
+    }
+    // avisos do que os outros adicionam: só com alguém na conta
+    LaunchedEffect(auth.ready, userId) {
+        if (auth.ready && auth.remote) { if (userId != null) NewsWorker.start(context) else NewsWorker.stop(context) }
     }
     val house = rememberHouseSim()
     val updates = remember(context) { UpdateChecker(context) }
@@ -121,10 +127,11 @@ fun CasinhaApp() {
                 Stage.Loading -> Box(Modifier.fillMaxSize().background(CasinhaColors.BgApp))
                 Stage.SignedOut -> AuthScreen(auth)
                 Stage.FirstAccess -> OnboardingScreen(auth, houses, house)
-                Stage.Home -> MainApp(house, auth, houses, updates)
+                Stage.Home -> MainApp(house, auth, houses, updates, requestedTab, onTabOpened)
             }
         }
         if (!introDone) IntroSplash(onDone = { introDone = true })
+        if (introDone && stage == Stage.Home) AskNotificationPermission()
         // nova versão no GitHub: avisa uma vez por versão, depois da abertura
         if (introDone && updates.available != null && !updates.dismissed) {
             UpdateDialog(updates)
@@ -165,14 +172,20 @@ private enum class Stage { Loading, SignedOut, FirstAccess, Home }
 
 /** O app depois do login e do primeiro acesso. */
 @Composable
-private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseRepository, updates: UpdateChecker) {
+private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseRepository, updates: UpdateChecker, requestedTab: AppTab?, onTabOpened: () -> Unit) {
     val myName = auth.session?.name.orEmpty()
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(AppTab.Tarefas) }
+    LaunchedEffect(requestedTab) { if (requestedTab != null) { tab = requestedTab; onTabOpened() } }
     var draft by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val tasks = remember { TasksState(scope) }
     val shopping = remember { ShoppingStore(scope) }
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(tasks, shopping) {
+        tasks.onOthersAdded = { NewsWorker.checkSoon(appContext) }
+        shopping.onOthersAdded = { NewsWorker.checkSoon(appContext) }
+    }
     // tudo vem do banco: a casa, quem mora nela, as tarefas e a lista de compras
     LaunchedEffect(houses.myId, myName) { houses.myId?.let { tasks.setMe(it, myName) } }
     LaunchedEffect(houses.house, houses.members) {
