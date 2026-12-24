@@ -85,4 +85,6 @@ data class PurchaseRow(
     val id: String,
     @SerialName("total_cents") val totalCents: Int,
     @SerialName("item_count") val itemCount: Int,
+    @SerialName("paid_by") val paidBy: String? = null,
+    @SerialName("finalized_at") val finalizedAt: String = "",
 )

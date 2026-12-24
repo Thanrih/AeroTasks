@@ -265,7 +265,7 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
                     val t = removed ?: lastRemoved
                     if (t != null) ActionToast(CasinhaIcons.Trash, "“${t.title}” excluída", "Desfazer", onAction = tasks::undoDelete)
                 }
-                if (tab != AppTab.Perfil) {
+                if (tab == AppTab.Tarefas || (tab == AppTab.Compras && !shopping.history.isOpen)) {
                     QuickAdd(
                         value = draft,
                         onValueChange = { draft = it },

@@ -102,6 +102,11 @@ fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
     }
     if (store.phase != ShopPhase.Ready) return
 
+    if (store.history.isOpen) {
+        HistoryScreen(store, contentPadding)
+        return
+    }
+
     val group = store.openGroup
     if (group != null) {
         BackHandler { store.closeGroup() }
@@ -143,7 +148,7 @@ fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
 }
 
 @Composable
-private fun FullList(
+internal fun FullList(
     store: ShoppingStore, contentPadding: PaddingValues,
     onNewGroup: () -> Unit, onPrice: (ShoppingItemRow) -> Unit, onFinish: () -> Unit,
 ) {
@@ -211,14 +216,8 @@ private fun GroupItems(store: ShoppingStore, group: ShopEntry.Group, contentPadd
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item(key = "group-header") {
             Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                val source = remember { MutableInteractionSource() }
-                val press = rememberPress(source)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        Modifier.size(48.dp).clayClick(source, press, label = "Voltar para a lista", scaleDepth = 0.06f) { store.closeGroup() }
-                            .clay(ClayStyle.Soft, CircleShape, CasinhaColors.SurfaceCard, press = { press.value }),
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(CasinhaIcons.ArrowLeft, CasinhaColors.PrimaryDeep, 20.dp, description = "Voltar para a lista") }
+                    RoundButton(CasinhaIcons.ArrowLeft, "Voltar para a lista") { store.closeGroup() }
                     Txt(group.name, CasinhaType.Title, CasinhaColors.TextStrong, Modifier.weight(1f).semantics { heading() }, maxLines = 2)
                     if (store.canDelete(group.row)) {
                         TextButton({ confirmUngroup = true }) { Txt("Desfazer", CasinhaType.Body, CasinhaColors.TextMuted) }
@@ -428,7 +427,7 @@ private fun SelectMark(on: Boolean) {
 }
 
 @Composable
-private fun Notice(msg: String) {
+internal fun Notice(msg: String) {
     Txt(msg, CasinhaType.Caption, ErrorInk, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
         .clay(ClayStyle.Soft, RoundedCornerShape(16.dp), Color(0xFFFFEEF1)).padding(12.dp))
 }
@@ -436,7 +435,7 @@ private fun Notice(msg: String) {
 @Composable
 private fun Header(store: ShoppingStore, count: Int, onNewGroup: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Txt("Compras", CasinhaType.Display, CasinhaColors.TextStrong, Modifier.weight(1f).semantics { heading() })
             if (store.live) {
                 Row(
@@ -447,13 +446,14 @@ private fun Header(store: ShoppingStore, count: Int, onNewGroup: () -> Unit) {
                     Txt("Ao vivo", CasinhaType.Label, CasinhaColors.MintInk)
                 }
             }
+            RoundButton(CasinhaIcons.History, "Histórico de compras") { store.history.open() }
         }
         val sub = buildString {
             append(store.house?.name.orEmpty())
             append(" · ")
             append(if (count == 0) "nada pendente" else if (count == 1) "1 para comprar" else "$count para comprar")
         }
-        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Txt(sub, CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.weight(1f))
             val n = store.selected.size
             NewGroupButton(if (n == 0) "Novo grupo" else "Agrupar $n", highlight = n > 0, onNewGroup)
@@ -465,26 +465,32 @@ private fun Header(store: ShoppingStore, count: Int, onNewGroup: () -> Unit) {
     }
 }
 
+/** Escolha entre poucas opções lado a lado. [verb] completa a ação lida em voz alta: "Ordenar por Nome". */
+@Composable
+internal fun <T> Segments(options: List<Pair<T, String>>, current: T, verb: String, modifier: Modifier = Modifier, onSelect: (T) -> Unit) {
+    Row(
+        modifier.clay(ClayStyle.Pressed, RoundedCornerShape(percent = 50), CasinhaColors.SurfaceSunken).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val on = value == current
+            val fill by animateColorAsState(if (on) Color.White else Color.Transparent, tween(160), label = "segment")
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(percent = 50)).background(fill)
+                    .semantics { role = Role.Tab; selected = on }
+                    .clickable(onClickLabel = "$verb $label") { onSelect(value) },
+                contentAlignment = Alignment.Center,
+            ) { Txt(label, CasinhaType.Body, if (on) CasinhaColors.PrimaryDeep else CasinhaColors.TextMuted) }
+        }
+    }
+}
+
 /** Ordenar: Data | Nome, e um botão que inverte a ordem dizendo qual é. */
 @Composable
 private fun SortBar(store: ShoppingStore, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            Modifier.weight(1f).clay(ClayStyle.Pressed, RoundedCornerShape(percent = 50), CasinhaColors.SurfaceSunken).padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            listOf(ShopSort.Date to "Data", ShopSort.Name to "Nome").forEach { (s, label) ->
-                val on = store.sort == s
-                val fill by animateColorAsState(if (on) Color.White else Color.Transparent, tween(160), label = "sort")
-                Box(
-                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(percent = 50)).background(fill)
-                        .semantics { role = Role.Tab; selected = on }
-                        .clickable(onClickLabel = "Ordenar por $label") {
-                            if (store.sort != s) { store.sort = s; store.ascending = true }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { Txt(label, CasinhaType.Body, if (on) CasinhaColors.PrimaryDeep else CasinhaColors.TextMuted) }
-            }
+        Segments(listOf(ShopSort.Date to "Data", ShopSort.Name to "Nome"), store.sort, "Ordenar por", Modifier.weight(1f)) { s ->
+            if (store.sort != s) { store.sort = s; store.ascending = true }
         }
         val dir = when (store.sort) {
             ShopSort.Date -> if (store.ascending) "Mais antigos" else "Mais novos"
@@ -634,7 +640,7 @@ private fun Empty() = EmptyCard(CasinhaIcons.Cart, "Lista vazia",
     "Escreva aqui embaixo o que falta, como \"2 kg arroz\". Todo mundo da casa vê na hora.")
 
 @Composable
-private fun EmptyCard(icon: ImageVector, title: String, text: String) {
+internal fun EmptyCard(icon: ImageVector, title: String, text: String) {
     Column(
         Modifier.fillMaxWidth().padding(top = 24.dp).clay(ClayStyle.Card, RoundedCornerShape(28.dp), CasinhaColors.SurfaceCard).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
