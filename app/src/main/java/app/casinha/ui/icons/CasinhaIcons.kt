@@ -37,6 +37,11 @@ object CasinhaIcons {
         circle(8f, 21f, 1f), circle(19f, 21f, 1f),
         "M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12",
     )
+    val Basket = lucide(
+        "shopping-basket",
+        "m15 11-1 9", "m19 11-4-7", "M2 11h20", "m3.5 11 1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4",
+        "M4.5 15.5h15", "m5 11 4-7", "m9 11 1 9",
+    )
     val Expand = lucide("scan", "M3 7V5a2 2 0 0 1 2-2h2", "M17 3h2a2 2 0 0 1 2 2v2", "M21 17v2a2 2 0 0 1-2 2h-2", "M7 21H5a2 2 0 0 1-2-2v-2")
     val House = lucide("house", "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8", "M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z")
     val Collapse = lucide("minimize-2", "M4 14h6v6", "M20 10h-6V4", "M14 10l7-7", "M3 21l7-7")

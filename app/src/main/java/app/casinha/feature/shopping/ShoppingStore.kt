@@ -13,6 +13,7 @@ import app.casinha.data.remote.MemberRow
 import app.casinha.data.remote.PriceRow
 import app.casinha.data.remote.ProfileRow
 import app.casinha.data.remote.PurchaseRow
+import app.casinha.data.remote.ShoppingGroupRow
 import app.casinha.data.remote.ShoppingItemRow
 import app.casinha.data.remote.Supa
 import io.github.jan.supabase.auth.auth
@@ -36,6 +37,25 @@ import kotlinx.serialization.json.put
 import java.text.Normalizer
 
 enum class ShopSort { Date, Name }
+
+/** Uma linha de "Para comprar": um item solto ou um grupo de itens. */
+sealed interface ShopEntry {
+    val name: String
+    val createdAt: String
+
+    data class Item(val row: ShoppingItemRow) : ShopEntry {
+        override val name get() = row.name
+        override val createdAt get() = row.createdAt
+    }
+
+    data class Group(val row: ShoppingGroupRow, val items: List<ShoppingItemRow>) : ShopEntry {
+        override val name get() = row.name
+        override val createdAt get() = row.createdAt
+        val total: Int get() = items.size
+        val picked: Int get() = items.count { it.inCart }
+        val complete: Boolean get() = total > 0 && picked == total
+    }
+}
 
 sealed interface ShopPhase {
     data object Starting : ShopPhase
@@ -68,10 +88,18 @@ class ShoppingStore(private val scope: CoroutineScope) {
     var isAdmin by mutableStateOf(false)
 
     fun canDelete(item: ShoppingItemRow): Boolean = isAdmin || (item.addedBy != null && item.addedBy == myId)
+    fun canDelete(group: ShoppingGroupRow): Boolean = isAdmin || (group.createdBy != null && group.createdBy == myId)
     /** Aviso bom (compra registrada). */
     var done by mutableStateOf<String?>(null)
 
     val items = mutableStateListOf<ShoppingItemRow>()
+    val groups = mutableStateListOf<ShoppingGroupRow>()
+
+    private var openGroupId by mutableStateOf<String?>(null)
+    /** Grupo aberto na tela: o que for adicionado entra nele. Some sozinho se alguém o desfizer. */
+    val openGroup: ShoppingGroupRow? get() = openGroupId?.let { id -> groups.firstOrNull { it.id == id } }
+    fun open(group: ShoppingGroupRow) { openGroupId = group.id }
+    fun closeGroup() { openGroupId = null }
     val members = mutableStateListOf<Member>()
     private val lastPrices = mutableStateMapOf<String, Int>()
 
@@ -86,17 +114,30 @@ class ShoppingStore(private val scope: CoroutineScope) {
         strength = java.text.Collator.PRIMARY // ignora acento e maiúscula: "açúcar" junto de "acucar"
     }
 
-    fun sorted(list: List<ShoppingItemRow>): List<ShoppingItemRow> {
-        val byDate = compareBy<ShoppingItemRow> { it.createdAt }
-        val cmp: Comparator<ShoppingItemRow> = when (sort) {
+    fun sorted(list: List<ShoppingItemRow>): List<ShoppingItemRow> = sorted(list, { it.name }, { it.createdAt })
+
+    private fun <T> sorted(list: List<T>, name: (T) -> String, createdAt: (T) -> String): List<T> {
+        val byDate = compareBy(createdAt)
+        val cmp: Comparator<T> = when (sort) {
             ShopSort.Date -> byDate
-            ShopSort.Name -> Comparator<ShoppingItemRow> { x, y -> collator.compare(x.name, y.name) }.then(byDate)
+            ShopSort.Name -> Comparator<T> { x, y -> collator.compare(name(x), name(y)) }.then(byDate)
         }
         return list.sortedWith(if (ascending) cmp else cmp.reversed())
     }
 
     val pending: List<ShoppingItemRow> get() = sorted(items.filter { !it.inCart })
     val inCart: List<ShoppingItemRow> get() = sorted(items.filter { it.inCart })
+
+    fun entry(group: ShoppingGroupRow) = ShopEntry.Group(group, sorted(items.filter { it.groupId == group.id }))
+
+    /** "Para comprar" da lista principal: itens soltos e grupos misturados, na mesma ordenação. */
+    val entries: List<ShopEntry> get() {
+        val known = groups.mapTo(HashSet()) { it.id }
+        // item de um grupo que ainda não chegou aparece solto, para nunca sumir da lista
+        val loose = items.filter { !it.inCart && it.groupId !in known }.map { ShopEntry.Item(it) }
+        return sorted<ShopEntry>(loose + groups.map(::entry), { it.name }, { it.createdAt })
+    }
+
     val totalCents: Int get() = inCart.sumOf { it.priceCents ?: 0 }
 
     fun member(id: String?): Member? = members.firstOrNull { it.id == id }
@@ -128,13 +169,15 @@ class ShoppingStore(private val scope: CoroutineScope) {
     fun stop() {
         channel?.let { ch -> scope.launch { runCatching { Supa.client.realtime.removeChannel(ch) } } }
         listen?.cancel()
-        channel = null; live = false; house = null; items.clear()
+        channel = null; live = false; house = null; items.clear(); groups.clear(); closeGroup()
         phase = ShopPhase.Starting
     }
 
     private suspend fun open(h: HouseRow) {
         house = h
+        closeGroup()
         loadMembers(h.id)
+        loadGroups(h.id)
         loadItems(h.id)
         loadPrices(h.id)
         phase = ShopPhase.Ready
@@ -166,6 +209,12 @@ class ShoppingStore(private val scope: CoroutineScope) {
         items.addAll(rows)
     }
 
+    private suspend fun loadGroups(houseId: String) {
+        val rows = Supa.client.from("shopping_groups").select { filter { eq("house_id", houseId) } }.decodeList<ShoppingGroupRow>()
+        groups.clear()
+        groups.addAll(rows)
+    }
+
     private suspend fun loadPrices(houseId: String) {
         val rows = Supa.client.from("price_history").select { filter { eq("house_id", houseId) } }.decodeList<PriceRow>()
         lastPrices.clear()
@@ -189,11 +238,25 @@ class ShoppingStore(private val scope: CoroutineScope) {
         val deletes = ch.postgresChangeFlow<PostgresAction.Delete>(schema = "public") {
             table = "shopping_items"
         }
+        val groupChanges = ch.postgresChangeFlow<PostgresAction.Insert>(schema = "public") {
+            table = "shopping_groups"
+            filter("house_id", FilterOperator.EQ, houseId)
+        }
+        val groupDeletes = ch.postgresChangeFlow<PostgresAction.Delete>(schema = "public") {
+            table = "shopping_groups"
+        }
         listen = scope.launch {
+            launch { groupChanges.collect { action -> upsert(action.decodeRecord<ShoppingGroupRow>()) } }
+            launch {
+                groupDeletes.collect { action ->
+                    val id = action.oldRecord["id"]?.jsonPrimitive?.content ?: return@collect
+                    forgetGroup(id)
+                }
+            }
             launch {
                 changes.collect { action ->
                     when (action) {
-                        is PostgresAction.Insert -> upsert(action.decodeRecord())
+                        is PostgresAction.Insert -> upsert(action.decodeRecord<ShoppingItemRow>())
                         is PostgresAction.Update -> {
                             val row = action.decodeRecord<ShoppingItemRow>()
                             if (row.purchaseId != null) {
@@ -226,11 +289,51 @@ class ShoppingStore(private val scope: CoroutineScope) {
         if (i >= 0) items[i] = row else items.add(row)
     }
 
+    private fun upsert(row: ShoppingGroupRow) {
+        val i = groups.indexOfFirst { it.id == row.id }
+        if (i >= 0) groups[i] = row else groups.add(row)
+    }
+
+    /** Tira o grupo da tela; os itens que sobraram ficam soltos na lista, como no banco. */
+    private fun forgetGroup(id: String) {
+        groups.removeAll { it.id == id }
+        items.indices.forEach { i -> if (items[i].groupId == id) items[i] = items[i].copy(groupId = null) }
+    }
+
     // ---------- ações ----------
+
+    /** Cria o grupo e já abre, para adicionar os itens dele. */
+    fun createGroup(raw: String) {
+        val h = house ?: return
+        val name = cleanGroupName(raw) ?: return
+        scope.launch {
+            runCatching {
+                Supa.client.from("shopping_groups").insert(
+                    buildJsonObject { put("house_id", h.id); put("name", name) },
+                ) { select() }.decodeSingle<ShoppingGroupRow>()
+            }.onSuccess { upsert(it); open(it) }.onFailure { notice = friendly(it) }
+        }
+    }
+
+    /** Desfaz o grupo: os itens continuam na lista, soltos. */
+    fun ungroup(group: ShoppingGroupRow) {
+        scope.launch {
+            runCatching {
+                val gone = Supa.client.from("shopping_groups").delete {
+                    select()
+                    filter { eq("id", group.id) }
+                }.decodeList<ShoppingGroupRow>()
+                if (gone.isEmpty()) throw IllegalStateException("forbidden")
+            }.onSuccess { forgetGroup(group.id) }.onFailure {
+                notice = if (it.message == "forbidden") "Só quem criou ou um admin pode desfazer esse grupo." else friendly(it)
+            }
+        }
+    }
 
     fun add(raw: String) {
         val h = house ?: return
         val (qty, name) = parseQuantity(raw) ?: return
+        val into = openGroup?.id
         scope.launch {
             runCatching {
                 val row = Supa.client.from("shopping_items").insert(
@@ -238,6 +341,7 @@ class ShoppingStore(private val scope: CoroutineScope) {
                         put("house_id", h.id)
                         put("name", name)
                         if (qty != null) put("quantity_label", qty)
+                        if (into != null) put("group_id", into)
                     },
                 ) { select() }.decodeSingle<ShoppingItemRow>()
                 upsert(row)
@@ -285,6 +389,7 @@ class ShoppingStore(private val scope: CoroutineScope) {
                 Supa.client.postgrest.rpc("finalize_purchase", buildJsonObject { put("p_house", h.id) }).decodeAs<PurchaseRow>()
             }.onSuccess { p ->
                 items.removeAll { it.inCart }
+                runCatching { loadGroups(h.id) } // os grupos comprados por inteiro somem
                 runCatching { loadPrices(h.id) }
                 onDone(p)
             }.onFailure { notice = friendly(it) }
@@ -319,6 +424,11 @@ class ShoppingStore(private val scope: CoroutineScope) {
     }
 
     companion object {
+        const val GROUP_NAME_MAX = 40
+
+        fun cleanGroupName(raw: String): String? =
+            raw.trim().replace(Regex("\\s+"), " ").take(GROUP_NAME_MAX).trim().ifEmpty { null }?.replaceFirstChar { it.uppercase() }
+
         fun nameKey(name: String): String = name.trim().lowercase()
 
         private val qtyRegex = Regex("""^(\d+(?:[.,]\d+)?)\s*(un|kg|g|l|ml|pct|pcts|rolos?|cx|dz)?\s+(.+)$""", RegexOption.IGNORE_CASE)

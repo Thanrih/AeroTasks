@@ -149,7 +149,7 @@ fun QuickAdd(
                 Box {
                     when {
                         heard == "" -> Txt("Ouvindo… pause para o próximo", CasinhaType.BodyRegular, CasinhaColors.PrimaryDeep)
-                        heard == null && value.isEmpty() -> Txt(placeholder, CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+                        heard == null && value.isEmpty() -> Txt(placeholder, CasinhaType.BodyRegular, CasinhaColors.TextMuted, maxLines = 1)
                     }
                     inner()
                 }

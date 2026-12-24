@@ -256,7 +256,7 @@ private fun MainApp(house: HouseSim, auth: AuthRepository, houses: HouseReposito
                     QuickAdd(
                         value = draft,
                         onValueChange = { draft = it },
-                        placeholder = if (tab == AppTab.Tarefas) "Adicionar tarefa…" else "Adicionar item…",
+                        placeholder = if (tab == AppTab.Tarefas) "Adicionar tarefa…" else shopping.openGroup?.let { "Adicionar em ${it.name}…" } ?: "Adicionar item…",
                         onSubmit = {
                             if (tab == AppTab.Tarefas) tasks.add(draft) else shopping.add(draft)
                             draft = ""

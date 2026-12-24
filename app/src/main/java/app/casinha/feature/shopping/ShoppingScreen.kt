@@ -1,7 +1,9 @@
 package app.casinha.feature.shopping
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,11 +20,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -46,6 +51,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -71,10 +78,13 @@ import java.time.format.DateTimeFormatter
 /**
  * Lista de compras da casa, ao vivo: o que alguém adiciona aparece para todos.
  * Ordena por data de inserção ou por nome; tocar no círculo põe no carrinho.
+ * Um grupo (uma receita, um churrasco) é uma linha da lista com o marcador de quantos itens
+ * já foram pegos; tocar nele abre só os itens dele, e o que for adicionado ali entra no grupo.
  */
 @Composable
 fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
     var priceFor by remember { mutableStateOf<ShoppingItemRow?>(null) }
+    var newGroup by remember { mutableStateOf(false) }
     var confirmFinish by remember { mutableStateOf(false) }
 
     LaunchedEffect(store.notice) {
@@ -88,32 +98,74 @@ fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
     }
     if (store.phase != ShopPhase.Ready) return
 
-    val pending = store.pending
+    val group = store.openGroup
+    if (group != null) {
+        BackHandler { store.closeGroup() }
+        GroupItems(store, store.entry(group), contentPadding, onPrice = { priceFor = it })
+    } else {
+        FullList(store, contentPadding, onNewGroup = { newGroup = true }, onPrice = { priceFor = it }, onFinish = { confirmFinish = true })
+    }
+
+    priceFor?.let { row ->
+        PriceDialog(row, store.lastPrice(row.name), onDismiss = { priceFor = null }) { cents ->
+            store.pick(row, cents); priceFor = null
+        }
+    }
+    if (newGroup) {
+        GroupDialog(onDismiss = { newGroup = false }) { name -> store.createGroup(name); newGroup = false }
+    }
+    if (confirmFinish) {
+        val count = store.inCart.size
+        AlertDialog(
+            onDismissRequest = { confirmFinish = false },
+            containerColor = CasinhaColors.SurfaceCard,
+            shape = RoundedCornerShape(28.dp),
+            title = { Txt("Finalizar a compra?", CasinhaType.Title, CasinhaColors.TextStrong) },
+            text = {
+                Txt("$count ${if (count == 1) "item sai" else "itens saem"} da lista, total de ${formatBrl(store.totalCents)}. Os valores viram o último preço de cada item.",
+                    CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+            },
+            confirmButton = {
+                TextButton({
+                    confirmFinish = false
+                    store.finalizePurchase { p -> store.notice = null; store.done = "Compra registrada: ${formatBrl(p.totalCents)}" }
+                }) { Txt("Finalizar", CasinhaType.Body, CasinhaColors.PrimaryDeep) }
+            },
+            dismissButton = { TextButton({ confirmFinish = false }) { Txt("Agora não", CasinhaType.Body, CasinhaColors.TextMuted) } },
+        )
+    }
+}
+
+@Composable
+private fun FullList(
+    store: ShoppingStore, contentPadding: PaddingValues,
+    onNewGroup: () -> Unit, onPrice: (ShoppingItemRow) -> Unit, onFinish: () -> Unit,
+) {
+    val entries = store.entries
+    val pending = store.pending.size
     val cart = store.inCart
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item(key = "header") { Header(store, pending.size) }
+        item(key = "header") { Header(store, pending, onNewGroup) }
         item(key = "sort") { SortBar(store, Modifier.padding(top = 6.dp, bottom = 6.dp)) }
-        store.notice?.let { msg ->
-            item(key = "notice") {
-                Txt(msg, CasinhaType.Caption, ErrorInk, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
-                    .clay(ClayStyle.Soft, RoundedCornerShape(16.dp), Color(0xFFFFEEF1)).padding(12.dp))
-            }
-        }
-        if (pending.isEmpty() && cart.isEmpty()) {
+        store.notice?.let { msg -> item(key = "notice") { Notice(msg) } }
+        if (entries.isEmpty() && cart.isEmpty()) {
             item(key = "empty") { Empty() }
         }
-        if (pending.isNotEmpty()) {
-            item(key = "h-pending") { Section("Para comprar", pending.size) }
-            items(pending, key = { it.id }) { row ->
-                ItemCard(store, row, onToggle = { store.pick(row, store.lastPrice(row.name)) }, onPrice = null,
-                    modifier = Modifier.animateItem())
+        if (entries.isNotEmpty()) {
+            item(key = "h-pending") { Section("Para comprar", pending) }
+            items(entries, key = { if (it is ShopEntry.Group) "g-${it.row.id}" else (it as ShopEntry.Item).row.id }) { e ->
+                when (e) {
+                    is ShopEntry.Item -> ItemCard(store, e.row, onToggle = { store.pick(e.row, store.lastPrice(e.row.name)) }, onPrice = null,
+                        modifier = Modifier.animateItem())
+                    is ShopEntry.Group -> GroupCard(e, onClick = { store.open(e.row) }, Modifier.animateItem())
+                }
             }
         }
         if (cart.isNotEmpty()) {
             item(key = "h-cart") { Section("No carrinho", cart.size, Modifier.padding(top = 10.dp)) }
             items(cart, key = { it.id }) { row ->
-                ItemCard(store, row, onToggle = { store.unpick(row) }, onPrice = { priceFor = row },
-                    modifier = Modifier.animateItem())
+                ItemCard(store, row, onToggle = { store.unpick(row) }, onPrice = { onPrice(row) },
+                    modifier = Modifier.animateItem(), groupName = store.groups.firstOrNull { it.id == row.groupId }?.name)
             }
             item(key = "total") {
                 Column(
@@ -129,40 +181,182 @@ fun ShoppingScreen(store: ShoppingStore, contentPadding: PaddingValues) {
                         Txt(if (semValor == 1) "1 item sem valor" else "$semValor itens sem valor",
                             CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp))
                     }
-                    PrimaryButton("Finalizar compra", { confirmFinish = true }, Modifier.padding(top = 12.dp), icon = CasinhaIcons.Check)
+                    PrimaryButton("Finalizar compra", onFinish, Modifier.padding(top = 12.dp), icon = CasinhaIcons.Check)
                 }
             }
         }
     }
+}
 
-    priceFor?.let { row ->
-        PriceDialog(row, store.lastPrice(row.name), onDismiss = { priceFor = null }) { cents ->
-            store.pick(row, cents); priceFor = null
+/** O grupo aberto: só os itens dele, com o progresso no alto. */
+@Composable
+private fun GroupItems(store: ShoppingStore, group: ShopEntry.Group, contentPadding: PaddingValues, onPrice: (ShoppingItemRow) -> Unit) {
+    var confirmUngroup by remember { mutableStateOf(false) }
+    val (cart, pending) = group.items.partition { it.inCart }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "group-header") {
+            Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                val source = remember { MutableInteractionSource() }
+                val press = rememberPress(source)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier.size(48.dp).clayClick(source, press, label = "Voltar para a lista", scaleDepth = 0.06f) { store.closeGroup() }
+                            .clay(ClayStyle.Soft, CircleShape, CasinhaColors.SurfaceCard, press = { press.value }),
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(CasinhaIcons.ArrowLeft, CasinhaColors.PrimaryDeep, 20.dp, description = "Voltar para a lista") }
+                    Txt(group.name, CasinhaType.Title, CasinhaColors.TextStrong, Modifier.weight(1f).semantics { heading() }, maxLines = 2)
+                    if (store.canDelete(group.row)) {
+                        TextButton({ confirmUngroup = true }) { Txt("Desfazer", CasinhaType.Body, CasinhaColors.TextMuted) }
+                    }
+                }
+                Txt(pickedLabel(group), CasinhaType.BodyRegular, if (group.complete) CasinhaColors.MintInk else CasinhaColors.TextMuted, Modifier.padding(top = 12.dp, bottom = 6.dp))
+                GroupProgress(group)
+            }
+        }
+        store.notice?.let { msg -> item(key = "notice") { Notice(msg) } }
+        if (group.total == 0) {
+            item(key = "empty") {
+                EmptyCard(CasinhaIcons.Basket, "Grupo vazio", "Escreva aqui embaixo o que entra em ${group.name}, um item por vez.")
+            }
+        }
+        if (pending.isNotEmpty()) {
+            item(key = "h-pending") { Section("Para comprar", pending.size) }
+            items(pending, key = { it.id }) { row ->
+                ItemCard(store, row, onToggle = { store.pick(row, store.lastPrice(row.name)) }, onPrice = null, modifier = Modifier.animateItem())
+            }
+        }
+        if (cart.isNotEmpty()) {
+            item(key = "h-cart") { Section("No carrinho", cart.size, Modifier.padding(top = 10.dp)) }
+            items(cart, key = { it.id }) { row ->
+                ItemCard(store, row, onToggle = { store.unpick(row) }, onPrice = { onPrice(row) }, modifier = Modifier.animateItem())
+            }
         }
     }
-    if (confirmFinish) {
+    if (confirmUngroup) {
         AlertDialog(
-            onDismissRequest = { confirmFinish = false },
+            onDismissRequest = { confirmUngroup = false },
             containerColor = CasinhaColors.SurfaceCard,
             shape = RoundedCornerShape(28.dp),
-            title = { Txt("Finalizar a compra?", CasinhaType.Title, CasinhaColors.TextStrong) },
+            title = { Txt("Desfazer ${group.name}?", CasinhaType.Title, CasinhaColors.TextStrong) },
             text = {
-                Txt("${cart.size} ${if (cart.size == 1) "item sai" else "itens saem"} da lista, total de ${formatBrl(store.totalCents)}. Os valores viram o último preço de cada item.",
+                Txt(if (group.total == 0) "O grupo sai da lista." else "O grupo sai, e os itens dele continuam soltos na lista.",
                     CasinhaType.BodyRegular, CasinhaColors.TextMuted)
             },
             confirmButton = {
-                TextButton({
-                    confirmFinish = false
-                    store.finalizePurchase { p -> store.notice = null; store.done = "Compra registrada: ${formatBrl(p.totalCents)}" }
-                }) { Txt("Finalizar", CasinhaType.Body, CasinhaColors.PrimaryDeep) }
+                TextButton({ confirmUngroup = false; store.ungroup(group.row) }) { Txt("Desfazer grupo", CasinhaType.Body, CasinhaColors.PrimaryDeep) }
             },
-            dismissButton = { TextButton({ confirmFinish = false }) { Txt("Agora não", CasinhaType.Body, CasinhaColors.TextMuted) } },
+            dismissButton = { TextButton({ confirmUngroup = false }) { Txt("Cancelar", CasinhaType.Body, CasinhaColors.TextMuted) } },
         )
     }
 }
 
 @Composable
-private fun Header(store: ShoppingStore, count: Int) {
+private fun NewGroupButton(onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val press = rememberPress(source)
+    Row(
+        Modifier.height(48.dp)
+            .clayClick(source, press, scaleDepth = 0.05f, onClick = onClick)
+            .clay(ClayStyle.Soft, RoundedCornerShape(percent = 50), CasinhaColors.SurfaceCard, press = { press.value })
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Glyph(CasinhaIcons.Basket, CasinhaColors.PrimaryDeep, 18.dp)
+        Txt("Novo grupo", CasinhaType.Body, CasinhaColors.PrimaryDeep)
+    }
+}
+
+private fun pickedLabel(g: ShopEntry.Group): String = when {
+    g.total == 0 -> "Sem itens ainda"
+    g.complete -> "Tudo no carrinho"
+    else -> "${g.picked} de ${g.total} ${if (g.picked == 1) "pego" else "pegos"}"
+}
+
+@Composable
+private fun GroupProgress(g: ShopEntry.Group) {
+    val done by animateFloatAsState(if (g.total == 0) 0f else g.picked / g.total.toFloat(), tween(260), label = "group")
+    Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(CasinhaColors.PrimaryTint)) {
+        Box(Modifier.fillMaxWidth(done).height(6.dp).clip(CircleShape).background(if (g.complete) CasinhaColors.MintInk else CasinhaColors.PrimaryBase))
+    }
+}
+
+/** Grupo na lista: nome, o que ainda falta e quantos já foram pegos. Tocar abre. */
+@Composable
+private fun GroupCard(g: ShopEntry.Group, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val source = remember { MutableInteractionSource() }
+    val press = rememberPress(source)
+    val ink = if (g.complete) CasinhaColors.MintInk else CasinhaColors.PrimaryDeep
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 72.dp)
+            .clayClick(source, press, label = "Abrir ${g.name}", onClick = onClick)
+            .clay(ClayStyle.Card, RoundedCornerShape(24.dp), CasinhaColors.SurfaceCard, press = { press.value })
+            .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(if (g.complete) CasinhaColors.Mint else CasinhaColors.PrimaryTint), contentAlignment = Alignment.Center) {
+            Glyph(if (g.complete) CasinhaIcons.Check else CasinhaIcons.Basket, ink, 20.dp)
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Txt(g.name, CasinhaType.Heading, CasinhaColors.TextStrong, Modifier.weight(1f), maxLines = 1)
+                Txt(pickedLabel(g), CasinhaType.Caption, if (g.total == 0) CasinhaColors.TextMuted else ink, maxLines = 1)
+            }
+            val missing = g.items.filter { !it.inCart }
+            if (missing.isNotEmpty()) {
+                Txt("Falta ${missing.joinToString(", ") { it.name }}", CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp), maxLines = 1)
+            }
+            Box(Modifier.padding(top = 8.dp)) { GroupProgress(g) }
+        }
+    }
+}
+
+@Composable
+private fun GroupDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    fun create() { if (name.isNotBlank()) onCreate(name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CasinhaColors.SurfaceCard,
+        shape = RoundedCornerShape(28.dp),
+        title = { Txt("Novo grupo", CasinhaType.Title, CasinhaColors.TextStrong) },
+        text = {
+            Column {
+                Box(
+                    Modifier.fillMaxWidth().height(56.dp).clay(ClayStyle.Pressed, RoundedCornerShape(percent = 50), CasinhaColors.SurfaceSunken)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (name.isEmpty()) Txt("Ex.: Lasanha", CasinhaType.BodyRegular, CasinhaColors.TextMuted)
+                    BasicTextField(
+                        name, { name = it.take(ShoppingStore.GROUP_NAME_MAX) },
+                        Modifier.fillMaxWidth(), singleLine = true,
+                        textStyle = CasinhaType.Body.copy(color = CasinhaColors.TextStrong),
+                        cursorBrush = SolidColor(CasinhaColors.PrimaryBase),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { create() }),
+                    )
+                }
+                Txt("Ele abre em seguida para você adicionar os itens. Some da lista quando tudo for comprado.",
+                    CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(start = 12.dp, top = 8.dp))
+            }
+        },
+        confirmButton = {
+            TextButton(::create, enabled = name.isNotBlank()) {
+                Txt("Criar", CasinhaType.Body, if (name.isNotBlank()) CasinhaColors.PrimaryDeep else CasinhaColors.TextMuted)
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Txt("Cancelar", CasinhaType.Body, CasinhaColors.TextMuted) } },
+    )
+}
+
+@Composable
+private fun Notice(msg: String) {
+    Txt(msg, CasinhaType.Caption, ErrorInk, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+        .clay(ClayStyle.Soft, RoundedCornerShape(16.dp), Color(0xFFFFEEF1)).padding(12.dp))
+}
+
+@Composable
+private fun Header(store: ShoppingStore, count: Int, onNewGroup: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt("Compras", CasinhaType.Display, CasinhaColors.TextStrong, Modifier.weight(1f).semantics { heading() })
@@ -181,7 +375,10 @@ private fun Header(store: ShoppingStore, count: Int) {
             append(" · ")
             append(if (count == 0) "nada pendente" else if (count == 1) "1 para comprar" else "$count para comprar")
         }
-        Txt(sub, CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp))
+        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Txt(sub, CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.weight(1f))
+            NewGroupButton(onNewGroup)
+        }
         store.done?.let {
             LaunchedEffect(it) { delay(3_500); store.done = null }
             Txt(it, CasinhaType.Caption, CasinhaColors.MintInk, Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
@@ -241,7 +438,7 @@ private fun Section(title: String, count: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () -> Unit, onPrice: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () -> Unit, onPrice: (() -> Unit)?, modifier: Modifier = Modifier, groupName: String? = null) {
     val checked = row.inCart
     Row(
         modifier.fillMaxWidth().heightIn(min = 72.dp)
@@ -275,7 +472,19 @@ private fun ItemCard(store: ShoppingStore, row: ShoppingItemRow, onToggle: () ->
                 }
             }
             val who = store.member(row.addedBy)?.let { if (it.id == store.myId) "Você" else it.name } ?: "Alguém"
-            Txt("$who · ${whenAdded(row.createdAt)}", CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.padding(top = 2.dp), maxLines = 1)
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                groupName?.let {
+                    Row(
+                        Modifier.widthIn(max = 160.dp).clip(RoundedCornerShape(percent = 50)).background(CasinhaColors.Peach).padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Glyph(CasinhaIcons.Basket, CasinhaColors.PeachInk, 11.dp, description = "Grupo")
+                        Txt(it, CasinhaType.Label, CasinhaColors.PeachInk, maxLines = 1)
+                    }
+                }
+                // no carrinho o espaço é curto: a etiqueta do grupo vale mais que quem incluiu
+                if (groupName == null) Txt("$who · ${whenAdded(row.createdAt)}", CasinhaType.Caption, CasinhaColors.TextMuted, Modifier.weight(1f, fill = false), maxLines = 1)
+            }
         }
         if (onPrice != null) {
             val source = remember { MutableInteractionSource() }
@@ -336,17 +545,20 @@ private fun PriceDialog(row: ShoppingItemRow, last: Int?, onDismiss: () -> Unit,
 }
 
 @Composable
-private fun Empty() {
+private fun Empty() = EmptyCard(CasinhaIcons.Cart, "Lista vazia",
+    "Escreva aqui embaixo o que falta, como \"2 kg arroz\". Todo mundo da casa vê na hora.")
+
+@Composable
+private fun EmptyCard(icon: ImageVector, title: String, text: String) {
     Column(
         Modifier.fillMaxWidth().padding(top = 24.dp).clay(ClayStyle.Card, RoundedCornerShape(28.dp), CasinhaColors.SurfaceCard).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(64.dp).clay(ClayStyle.Soft, RoundedCornerShape(22.dp), CasinhaColors.PrimaryTint), contentAlignment = Alignment.Center) {
-            Glyph(CasinhaIcons.Cart, CasinhaColors.PrimaryDeep, 30.dp)
+            Glyph(icon, CasinhaColors.PrimaryDeep, 30.dp)
         }
-        Txt("Lista vazia", CasinhaType.Heading, CasinhaColors.TextStrong, Modifier.padding(top = 12.dp))
-        Txt("Escreva aqui embaixo o que falta, como \"2 kg arroz\". Todo mundo da casa vê na hora.",
-            CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.padding(top = 4.dp))
+        Txt(title, CasinhaType.Heading, CasinhaColors.TextStrong, Modifier.padding(top = 12.dp))
+        Txt(text, CasinhaType.BodyRegular, CasinhaColors.TextMuted, Modifier.padding(top = 4.dp))
     }
 }
 

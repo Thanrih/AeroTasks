@@ -1,6 +1,8 @@
 package app.casinha
 
+import app.casinha.data.remote.ShoppingGroupRow
 import app.casinha.data.remote.ShoppingItemRow
+import app.casinha.feature.shopping.ShopEntry
 import app.casinha.feature.shopping.ShopSort
 import app.casinha.feature.shopping.ShoppingStore
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +24,37 @@ class ShoppingSortTest {
         assertEquals(listOf("4", "2", "1", "3"), s.sorted(rows).map { it.id })
         s.ascending = false
         assertEquals(listOf("3", "1", "2", "4"), s.sorted(rows).map { it.id })
+    }
+
+    @Test fun groupsJoinTheListAndCountPickedItems() {
+        val s = ShoppingStore(CoroutineScope(Dispatchers.Unconfined))
+        val bolo = ShoppingGroupRow("g", "h", "Bolo", createdAt = "2026-12-15T09:30:00+00:00")
+        s.groups.add(bolo)
+        s.items.addAll(listOf(
+            rows[0],
+            rows[1].copy(groupId = "g"),
+            rows[2],
+            rows[3].copy(groupId = "g", status = "in_cart"),
+        ))
+        assertEquals("os itens do grupo ficam dentro dele", listOf("Bolo", "Pão", "Arroz"), s.entries.map { it.name })
+        val g = s.entries.first() as ShopEntry.Group
+        assertEquals(1 to 2, g.picked to g.total)
+        assertEquals("o carrinho e o total continuam sendo da lista inteira", listOf("4"), s.inCart.map { it.id })
+
+        s.sort = ShopSort.Name
+        assertEquals(listOf("Arroz", "Bolo", "Pão"), s.entries.map { it.name })
+
+        s.open(bolo)
+        assertEquals(bolo, s.openGroup)
+        s.groups.clear() // outra pessoa desfez o grupo
+        assertEquals(null, s.openGroup)
+        assertEquals("item sem grupo conhecido aparece solto", listOf("Açúcar", "Arroz", "Pão"),
+            s.entries.map { it.name.replaceFirstChar { c -> c.uppercase() } })
+    }
+
+    @Test fun cleansGroupNames() {
+        assertEquals("Lasanha de domingo", ShoppingStore.cleanGroupName("  lasanha   de domingo "))
+        assertEquals(null, ShoppingStore.cleanGroupName("   "))
     }
 
     @Test fun sortsByNameIgnoringAccentsAndCase() {

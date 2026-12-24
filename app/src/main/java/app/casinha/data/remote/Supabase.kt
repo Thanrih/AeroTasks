@@ -57,10 +57,22 @@ data class ShoppingItemRow(
     @SerialName("added_by") val addedBy: String? = null,
     @SerialName("picked_by") val pickedBy: String? = null,
     @SerialName("purchase_id") val purchaseId: String? = null,
+    /** Grupo de compras a que o item pertence; nulo = item solto na lista. */
+    @SerialName("group_id") val groupId: String? = null,
     @SerialName("created_at") val createdAt: String = "",
 ) {
     val inCart: Boolean get() = status == "in_cart"
 }
+
+/** Grupo de itens na lista (ex.: uma receita). O banco o apaga quando tudo dele é comprado. */
+@Serializable
+data class ShoppingGroupRow(
+    val id: String,
+    @SerialName("house_id") val houseId: String,
+    val name: String,
+    @SerialName("created_by") val createdBy: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
 
 @Serializable
 data class PriceRow(
